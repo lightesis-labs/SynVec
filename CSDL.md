@@ -2,6 +2,7 @@
 
 Một CSDL lưu vector và tìm các vector gần nhất. Dữ liệu lưu bền bằng SQLite trên đĩa; phần tìm kiếm chạy trên
 card NVIDIA (dùng nhân của SynBit), không có card thì chạy trên CPU với **kết quả giống hệt**.
+Máy nào đã được kiểm chứng: [HO_TRO_PHAN_CUNG.md](HO_TRO_PHAN_CUNG.md).
 
 Một máy, một tiến trình máy chủ cho mỗi thư mục dữ liệu. Chạy trên Windows; đường Linux (khoá thư mục bằng
 `fcntl`) có viết nhưng **chưa thử**.
