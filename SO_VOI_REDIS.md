@@ -1,0 +1,73 @@
+# Đo đối đầu SynVec và Redis 8 (1 triệu vector thật)
+
+Dữ liệu: Cohere 1 triệu vector × 768 chiều, 32 câu hỏi, top 10, mỗi câu đo 3 lần.
+Đáp án chuẩn: tính chính xác bằng float32 trên CPU. "Độ đúng" = trong 10 kết quả, bao nhiêu cái nằm trong đáp án chuẩn.
+Máy: RTX 4070 (dùng chung), i5-13600K, Windows 11. Redis 8.12.2 chạy trong Docker (16 luồng tìm kiếm), tắt lưu đĩa.
+Mã đo: `redis_bench.py`. Kết quả thô: `results_redis.json`. Chạy: `python redis_bench.py load|flat|synvec|hnsw`.
+
+## 1. Kết quả chính (một client, không lọc)
+
+| Hệ | Độ trễ giữa | Độ đúng | Dựng chỉ mục | Bộ nhớ thêm |
+|---|---|---|---|---|
+| Redis FLAT (chính xác) | 225 ms | 1.00 | 44 s | 3.7 GB |
+| Redis HNSW ef=50 | 2.0 ms | 0.975 | 669 s (~11 phút) | 4.0 GB |
+| Redis HNSW ef=200 | 3.9 ms | 0.997 | như trên | như trên |
+| SynVec (thẻ đồ họa, 8 bit) | 2.6 ms | 0.984 | vài giây (đọc cột 8 bit) | 0.77 GB trên thẻ |
+
+Nói thẳng: **SynVec nhanh hơn Redis tìm chính xác khoảng 90 lần, nhưng chỉ ngang Redis HNSW** về độ trễ một câu hỏi và độ đúng. Ưu thế thật của SynVec là dựng nhanh (không phải chờ 11 phút), dữ liệu thay đổi không cần dựng lại đồ thị, và lọc theo cột luôn đúng.
+Redis cũng ghi nhanh hơn khi không lưu đĩa (33 nghìn hàng/giây so với ~8 nghìn của SynVec có lưu bền bằng SQLite).
+
+## 2. Nhiều client cùng hỏi (không lọc)
+
+- Redis FLAT: 1/2/4/8/16 client = 4 / 7 / 9 / 16 / 31 câu/giây.
+- Redis HNSW: 2/4/8/16 client = 940 / 1550 / 1890 / 2175 câu/giây (ô 1 client bị lỗi đo, bỏ qua).
+- SynVec (đo trước đó): khoảng 700 câu/giây khi gộp lô, 5.9 ms khi hỏi lẻ.
+=> Về thông lượng, **Redis HNSW đang hơn SynVec** (nhiều nhân CPU chạy song song).
+
+## 3. Có lọc theo cột (độ trễ giữa ms / độ đúng)
+
+| Bộ lọc | SynVec (pre) | Redis FLAT | Redis HNSW ef=200 |
+|---|---|---|---|
+| loai=0 | 2.5 / 0.997 | 195 / 1.00 | 3.2 / 0.997 |
+| loai=31 | 2.5 / 0.988 (phân vùng 0.65) | 11 / 1.00 | 8.3 / 1.00 |
+| nam≥2013 | 2.4 / 1.00 | 325 / 0.969 (?) | 3.5 / 0.988 |
+| nam 2020-25 và loai 0-3 | 2.3 / 0.997 | 132 / 1.00 | 4.7 / **0.938** |
+| chu=7 | 2.4 / 0.994 | 2.5 / 1.00 | 2.1 / 1.00 |
+| 36 hàng khớp | **38** / 1.00 (phân vùng 0.67) | 3.1 / 1.00 | 2.8 / 1.00 |
+| xa=1 (loại hàng xóm gần) | 2.4 / **0.647** | 501 / **0.0** (?) | 4.2 / 0.975 |
+| không hàng nào | **33** / 1.00 | 0.7 / 1.00 | 0.7 / 1.00 |
+
+## 4. Chỗ SynVec yếu (đo được)
+
+1. Bộ lọc rất hẹp (ít hơn 50 hàng) hoặc rỗng: 33–38 ms, chậm hơn Redis cả chục lần. Cách chữa: dùng phân vùng (0.7 ms).
+2. Bộ lọc loại các hàng xóm gần nhất (xa=1): độ đúng chỉ 0.65 vì bước chọn 50 ứng viên bằng 8 bit không đủ. Redis HNSW chỉnh ef để đạt 0.975.
+3. **Thẻ đồ họa "ngủ"**: nếu im hơn ~0.2 giây, câu hỏi kế tiếp mất ~72 ms thay vì 2.5 ms (chậm 30 lần). Gửi một câu "giữ nóng" mỗi 0.05 s giảm xuống ~6 ms nhưng đuôi vẫn tới 90–120 ms. Không phải do CPU ngủ (thử quay vòng vẫn 72 ms), nhiều khả năng là trạng thái xung nhịp của thẻ; chưa kiểm chứng hết. Với AI agent hỏi thưa, đây là rủi ro lớn nhất.
+4. Bộ nhớ: SynVec cần 0.77 GB trên thẻ cộng float32 3 GB trong RAM để xếp hạng lại; Redis cần ~3.7 GB dữ liệu + 3.7–4 GB chỉ mục.
+
+## 5. Điều chưa giải thích / hạn chế công bằng
+
+- Redis FLAT cho độ đúng 0.969 (nam≥2013) và 0.0 (xa=1) dù là tìm chính xác: chưa điều tra (có thể do cách Redis xử lý truy vấn lai hoặc cách tôi đọc kết quả). Không dùng hai con số này để kết luận về Redis.
+- Redis chạy trong Docker qua mạng nội bộ (ping ~0.4 ms), SynVec chạy cùng tiến trình; chưa đo SynVec qua máy chủ mạng.
+- Máy dùng chung với container khác và ứng dụng khác nên số FLAT nhiễu; HNSW ổn hơn.
+- Redis tắt lưu đĩa; SynVec đo có lưu bền ở phần ghi.
+- Chỉ 32 câu hỏi, 3 lần đo; độ đúng 0.984 = 315/320.
+
+## 7. Đã chữa ba điểm yếu (adaptive.py, kết quả results_adaptive.json)
+
+Cách chữa không đổi cách chấm điểm 8 bit và không đổi dữ liệu. Đo lại trên cùng 1 triệu vector, 32 câu, mỗi câu 3 lần; độ đúng so với đáp án float32 chính xác. Card dùng chung với nhiều ứng dụng khác nên số còn nhiễu (đã đánh thức card trước mỗi vòng đo).
+
+| Điểm yếu | Cách chữa | Trước | Sau |
+|---|---|---|---|
+| Lọc rất hẹp (36 hàng, hoặc rỗng) chậm | Ước lượng số hàng khớp bằng một mẫu nhỏ của cột; nếu rất ít thì lấy đúng các hàng khớp rồi chấm float32 | 35–59 ms (rỗng: 34–72 ms) | 4–8 ms (rỗng: 1.4–3.9 ms), độ đúng 1.0 |
+| Loại hàng xóm gần (xa=1) chỉ đúng 0.647 | Chấm lại bằng float32; nếu 10 hàng tốt nhất nằm sát cuối danh sách ứng viên thì lấy thêm gấp đôi, lặp lại | 0.647 (3 ms) | 1.0 (10–12 ms) |
+| Card hạ xung nhịp khi im | Luồng nền quét nhẹ mỗi 2–5 ms | 73–84 ms sau 1 s im | 4.7–5.6 ms (đuôi 10 ms) |
+
+Cái giá phải trả:
+- Không lọc: độ đúng tăng 0.984 → 0.997 nhưng độ trễ giữa tăng 2.3 → ~3.3–3.8 ms vì khoảng 2/3 câu phải lấy thêm ứng viên (ngưỡng "sát cuối" 0.25; ngưỡng 0.5 rẻ hơn nhưng chỉ đúng 0.95 ở xa=1; ngưỡng 0.1 đúng 1.0 nhưng đắt hơn).
+- Giữ ấm card chiếm khoảng 40% thời gian card (mỗi 5 ms quét ~2 ms) và làm câu hỏi thật phải đợi tối đa ~2 ms. Chỉ nên bật khi agent hỏi thưa. Khóa xung nhịp bằng nvidia-smi cần quyền quản trị (lệnh bị từ chối), nên chưa thử. Xác nhận lúc nghỉ card ở mức P8, 210 MHz.
+- Đường "ít hàng" dựa vào mẫu 1/64 của cột nên không bắt hết bộ lọc ít hàng (mẫu có thể thấy nhiều hơn thực tế); khi đó vẫn đúng nhưng chậm như cũ.
+- Mức nghỉ làm card chậm chưa ổn định: có lần nghỉ 0.2 s đã chậm 72 ms, có lần chỉ chậm khi nghỉ 1 s.
+
+## 6. Bài học đo đạc
+
+Số đo SynVec ban đầu nhiễu ~30 ms vì trong lúc đo, CPU tính đáp án chuẩn xen giữa các câu làm thẻ hạ xung nhịp. Phải tính đáp án chuẩn trước vòng đo. Đây cũng là nguồn gốc phát hiện mục 4.3.

@@ -1,0 +1,271 @@
+{
+ "machine": {
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.5",
+  "numpy": "2.5.4",
+  "gpu": "NVIDIA GeForce RTX 4070"
+ },
+ "n": 1000000,
+ "dim": 768,
+ "queries": 32,
+ "reps": 3,
+ "k": 10,
+ "scale": 0.35713472962379456,
+ "batch": 10000,
+ "load": {
+  "seconds": 65.7,
+  "rows_per_s": 15214,
+  "snapshot_s": 3.58,
+  "snapshot_bytes": 796000183,
+  "disk_bytes": 8178843767,
+  "info": {
+   "name": "cohere",
+   "dim": 768,
+   "columns": [
+    "loai",
+    "nam",
+    "chu",
+    "xa"
+   ],
+   "normalize": false,
+   "scale": 0.35713472962379456,
+   "rows": 1000000,
+   "slots": 1000000,
+   "dead": 0,
+   "seq": 1000000,
+   "snapshot_seq": 1000000,
+   "segments": 4,
+   "segment_rows": 262144,
+   "resident_segments": 4,
+   "replica_of": null,
+   "recovery": {
+    "method": "rebuild",
+    "replayed": 0,
+    "reason": null
+   }
+  }
+ },
+ "gpu_resident": [
+  {
+   "filter": "không lọc",
+   "latency_ms": [
+    9.195,
+    12.315,
+    18.854,
+    20.519
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  },
+  {
+   "filter": "không lọc",
+   "latency_ms": [
+    9.45,
+    12.53,
+    15.33,
+    44.507
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  },
+  {
+   "filter": "loai = 0",
+   "latency_ms": [
+    8.109,
+    113.038,
+    175.197,
+    243.954
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  },
+  {
+   "filter": "loai = 31",
+   "latency_ms": [
+    6.636,
+    33.226,
+    36.94,
+    38.347
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "nam từ 2013",
+   "latency_ms": [
+    11.345,
+    26.955,
+    50.713,
+    59.755
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "nam 2020-2025 và loai 0-3",
+   "latency_ms": [
+    10.97,
+    48.049,
+    83.773,
+    96.797
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "chu = 7",
+   "latency_ms": [
+    12.466,
+    26.489,
+    43.885,
+    59.673
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "loai = 31, nam = 2025, chu < 100",
+   "latency_ms": [
+    7.678,
+    11.81,
+    19.518,
+    22.464
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "xa = 1 (loại các láng giềng gần)",
+   "latency_ms": [
+    12.626,
+    20.012,
+    20.96,
+    23.272
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  },
+  {
+   "filter": "không hàng nào (chu = 1000)",
+   "latency_ms": [
+    12.466,
+    46.266,
+    67.196,
+    136.113
+   ],
+   "recall_at_10": 1.0,
+   "recall_min": 1.0
+  }
+ ],
+ "small_writes_100_rows_ms": [
+  26.044,
+  92.642,
+  99.652,
+  102.554
+ ],
+ "close_s": 2.28,
+ "reopen_snapshot": {
+  "seconds": 2.12,
+  "recovery": {
+   "method": "snapshot",
+   "replayed": 0,
+   "reason": null
+  }
+ },
+ "streamed_half": {
+  "budget_bytes": 413138944,
+  "resident_segments": 2,
+  "segments": 4,
+  "search": [
+   {
+    "filter": "không lọc",
+    "latency_ms": [
+     195.12,
+     446.604,
+     521.753,
+     553.672
+    ],
+    "recall_at_10": 0.9969,
+    "recall_min": 0.9
+   }
+  ]
+ },
+ "streamed_all": {
+  "budget_bytes": 1,
+  "resident_segments": 0,
+  "segments": 4,
+  "search": [
+   {
+    "filter": "không lọc",
+    "latency_ms": [
+     258.706,
+     741.685,
+     876.336,
+     929.457
+    ],
+    "recall_at_10": 0.9969,
+    "recall_min": 0.9
+   }
+  ]
+ },
+ "cpu": [
+  {
+   "filter": "không lọc",
+   "latency_ms": [
+    766.096,
+    809.225,
+    913.474,
+    953.048
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  },
+  {
+   "filter": "không lọc",
+   "latency_ms": [
+    770.615,
+    803.174,
+    814.95,
+    820.203
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  }
+ ],
+ "http": {
+  "server_start_s": 3.27,
+  "one_client_latency_ms": [
+   8.947,
+   10.721,
+   12.218,
+   12.534
+  ],
+  "throughput": {
+   "2": 81.4,
+   "4": 73.2,
+   "8": 87.1
+  }
+ },
+ "reopen_rebuild": {
+  "seconds": 70.51,
+  "recovery": {
+   "method": "rebuild",
+   "replayed": 1000000,
+   "reason": null
+  }
+ },
+ "after_rebuild": [
+  {
+   "filter": "không lọc",
+   "latency_ms": [
+    7.755,
+    19.274,
+    23.379,
+    24.572
+   ],
+   "recall_at_10": 0.9969,
+   "recall_min": 0.9
+  }
+ ],
+ "segment_gpu_bytes": 206569472
+}

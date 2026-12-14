@@ -1,0 +1,259 @@
+{
+  "env": {
+    "python": "3.14.5",
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "numpy": "2.5.4",
+    "gpu": "NVIDIA GeForce RTX 4070",
+    "os": "Windows-11-10.0.26300-SP0"
+  },
+  "settings": {
+    "max_length": 512,
+    "seed": 42,
+    "candidates": [
+      10,
+      20,
+      50,
+      100
+    ],
+    "queries_limit": 1000
+  },
+  "sets": {
+    "viquad_mteb": {
+      "docs": 2490,
+      "queries": 2048,
+      "truncated_docs": 3,
+      "index_overlap_with_exact": 1.0,
+      "vector": {
+        "recall@1": 0.3252,
+        "recall@5": 0.5498,
+        "recall@10": 0.6255,
+        "mrr@10": 0.7509,
+        "ndcg@10": 0.5765
+      },
+      "vector_exact": {
+        "recall@1": 0.3252,
+        "recall@5": 0.5498,
+        "recall@10": 0.6255,
+        "mrr@10": 0.7509,
+        "ndcg@10": 0.5765
+      }
+    },
+    "viquad": {
+      "docs": 5317,
+      "queries": 1000,
+      "truncated_docs": 43,
+      "index_overlap_with_exact": 0.99999,
+      "vector": {
+        "recall@1": 0.646,
+        "recall@5": 0.86,
+        "recall@10": 0.91,
+        "mrr@10": 0.739,
+        "ndcg@10": 0.7808
+      },
+      "vector_exact": {
+        "recall@1": 0.646,
+        "recall@5": 0.86,
+        "recall@10": 0.91,
+        "mrr@10": 0.739,
+        "ndcg@10": 0.7808
+      },
+      "rerank_float32": {
+        "10": {
+          "recall@1": 0.821,
+          "recall@5": 0.906,
+          "recall@10": 0.91,
+          "mrr@10": 0.8594,
+          "ndcg@10": 0.8722,
+          "recall1_gain": 0.175,
+          "recall1_gain_ci95": 0.0266
+        },
+        "20": {
+          "recall@1": 0.829,
+          "recall@5": 0.922,
+          "recall@10": 0.931,
+          "mrr@10": 0.8721,
+          "ndcg@10": 0.8869,
+          "recall1_gain": 0.183,
+          "recall1_gain_ci95": 0.0271
+        },
+        "50": {
+          "recall@1": 0.853,
+          "recall@5": 0.951,
+          "recall@10": 0.964,
+          "mrr@10": 0.8981,
+          "ndcg@10": 0.9145,
+          "recall1_gain": 0.207,
+          "recall1_gain_ci95": 0.0283
+        },
+        "100": {
+          "recall@1": 0.861,
+          "recall@5": 0.961,
+          "recall@10": 0.972,
+          "mrr@10": 0.9062,
+          "ndcg@10": 0.9227,
+          "recall1_gain": 0.215,
+          "recall1_gain_ci95": 0.0286
+        }
+      },
+      "p50_ms": {
+        "10": 206.0,
+        "20": 414.5,
+        "50": 994.3,
+        "100": 2103.9
+      },
+      "product_path_top10_differs": {
+        "10": "0/30",
+        "20": "0/30",
+        "50": "0/30",
+        "100": "0/30"
+      },
+      "rerank_float16": {
+        "10": {
+          "recall@1": 0.821,
+          "recall@5": 0.906,
+          "recall@10": 0.91,
+          "mrr@10": 0.8594,
+          "ndcg@10": 0.8722,
+          "recall1_gain": 0.175,
+          "recall1_gain_ci95": 0.0266
+        },
+        "20": {
+          "recall@1": 0.829,
+          "recall@5": 0.922,
+          "recall@10": 0.931,
+          "mrr@10": 0.8721,
+          "ndcg@10": 0.8869,
+          "recall1_gain": 0.183,
+          "recall1_gain_ci95": 0.0271
+        },
+        "50": {
+          "recall@1": 0.853,
+          "recall@5": 0.951,
+          "recall@10": 0.964,
+          "mrr@10": 0.8981,
+          "ndcg@10": 0.9145,
+          "recall1_gain": 0.207,
+          "recall1_gain_ci95": 0.0283
+        },
+        "100": {
+          "recall@1": 0.861,
+          "recall@5": 0.961,
+          "recall@10": 0.972,
+          "mrr@10": 0.9062,
+          "ndcg@10": 0.9227,
+          "recall1_gain": 0.215,
+          "recall1_gain_ci95": 0.0286
+        }
+      }
+    },
+    "zalo": {
+      "docs": 61425,
+      "queries": 788,
+      "truncated_docs": 10870,
+      "index_overlap_with_exact": 0.99984,
+      "vector": {
+        "recall@1": 0.434,
+        "recall@5": 0.6891,
+        "recall@10": 0.7722,
+        "mrr@10": 0.5428,
+        "ndcg@10": 0.5978
+      },
+      "vector_exact": {
+        "recall@1": 0.434,
+        "recall@5": 0.6891,
+        "recall@10": 0.7722,
+        "mrr@10": 0.5428,
+        "ndcg@10": 0.5978
+      },
+      "rerank_float32": {
+        "10": {
+          "recall@1": 0.5647,
+          "recall@5": 0.7525,
+          "recall@10": 0.7722,
+          "mrr@10": 0.6478,
+          "ndcg@10": 0.6782,
+          "recall1_gain": 0.1307,
+          "recall1_gain_ci95": 0.0306
+        },
+        "20": {
+          "recall@1": 0.5888,
+          "recall@5": 0.8033,
+          "recall@10": 0.8471,
+          "mrr@10": 0.6839,
+          "ndcg@10": 0.7232,
+          "recall1_gain": 0.1548,
+          "recall1_gain_ci95": 0.0321
+        },
+        "50": {
+          "recall@1": 0.6015,
+          "recall@5": 0.8458,
+          "recall@10": 0.9023,
+          "mrr@10": 0.7081,
+          "ndcg@10": 0.7547,
+          "recall1_gain": 0.1675,
+          "recall1_gain_ci95": 0.0328
+        },
+        "100": {
+          "recall@1": 0.6041,
+          "recall@5": 0.842,
+          "recall@10": 0.9061,
+          "mrr@10": 0.7107,
+          "ndcg@10": 0.7575,
+          "recall1_gain": 0.1701,
+          "recall1_gain_ci95": 0.0329
+        }
+      },
+      "p50_ms": {
+        "10": 327.2,
+        "20": 585.4,
+        "50": 1460.7,
+        "100": 2921.4
+      },
+      "product_path_top10_differs": {
+        "10": "1/30",
+        "20": "1/30",
+        "50": "1/30",
+        "100": "1/30"
+      },
+      "rerank_float16": {
+        "10": {
+          "recall@1": 0.5647,
+          "recall@5": 0.7525,
+          "recall@10": 0.7722,
+          "mrr@10": 0.6478,
+          "ndcg@10": 0.6782,
+          "recall1_gain": 0.1307,
+          "recall1_gain_ci95": 0.0306
+        },
+        "20": {
+          "recall@1": 0.5888,
+          "recall@5": 0.8033,
+          "recall@10": 0.8471,
+          "mrr@10": 0.6839,
+          "ndcg@10": 0.7232,
+          "recall1_gain": 0.1548,
+          "recall1_gain_ci95": 0.0321
+        },
+        "50": {
+          "recall@1": 0.6015,
+          "recall@5": 0.8458,
+          "recall@10": 0.9023,
+          "mrr@10": 0.7081,
+          "ndcg@10": 0.7547,
+          "recall1_gain": 0.1675,
+          "recall1_gain_ci95": 0.0328
+        },
+        "100": {
+          "recall@1": 0.6041,
+          "recall@5": 0.842,
+          "recall@10": 0.9061,
+          "mrr@10": 0.7107,
+          "ndcg@10": 0.7575,
+          "recall1_gain": 0.1701,
+          "recall1_gain_ci95": 0.0329
+        }
+      }
+    }
+  }
+}

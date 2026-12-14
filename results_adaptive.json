@@ -1,0 +1,435 @@
+{
+ "gpu": "NVIDIA GeForce RTX 4070",
+ "os": "Windows-11-10.0.26300-SP0",
+ "python": "3.14.5",
+ "numpy": "2.5.4",
+ "n": 1000000,
+ "queries": 32,
+ "widen": [
+  50,
+  100,
+  200,
+  400,
+  800
+ ],
+ "edge": 0.5,
+ "small_rows": 256,
+ "sample_stride": 64,
+ "plans": [
+  {
+   "filter": "không lọc",
+   "passing": 1000000,
+   "truoc": {
+    "latency_ms": [
+     2.592,
+     3.117,
+     3.515,
+     4.875
+    ],
+    "recall_at_10": 0.9844
+   },
+   "sau": {
+    "latency_ms": [
+     2.899,
+     7.472,
+     9.011,
+     10.152
+    ],
+    "recall_at_10": 0.9938,
+    "paths": {
+     "gpu": 72,
+     "gpu+": 24
+    }
+   }
+  },
+  {
+   "filter": "loai = 0",
+   "passing": 246867,
+   "truoc": {
+    "latency_ms": [
+     4.934,
+     8.731,
+     8.946,
+     8.995
+    ],
+    "recall_at_10": 0.9969
+   },
+   "sau": {
+    "latency_ms": [
+     2.754,
+     5.04,
+     5.578,
+     5.648
+    ],
+    "recall_at_10": 0.9969,
+    "paths": {
+     "gpu": 72,
+     "gpu+": 24
+    }
+   }
+  },
+  {
+   "filter": "loai = 31",
+   "passing": 7757,
+   "truoc": {
+    "latency_ms": [
+     2.239,
+     2.873,
+     3.188,
+     3.491
+    ],
+    "recall_at_10": 0.9875
+   },
+   "sau": {
+    "latency_ms": [
+     2.408,
+     3.184,
+     3.666,
+     4.057
+    ],
+    "recall_at_10": 0.9938,
+    "paths": {
+     "gpu": 66,
+     "gpu+": 30
+    }
+   }
+  },
+  {
+   "filter": "nam từ 2013",
+   "passing": 499570,
+   "truoc": {
+    "latency_ms": [
+     2.207,
+     2.782,
+     2.897,
+     2.961
+    ],
+    "recall_at_10": 1.0
+   },
+   "sau": {
+    "latency_ms": [
+     2.57,
+     3.396,
+     3.976,
+     4.166
+    ],
+    "recall_at_10": 1.0,
+    "paths": {
+     "gpu": 78,
+     "gpu+": 18
+    }
+   }
+  },
+  {
+   "filter": "nam 2020-2025 và loai 0-3",
+   "passing": 118423,
+   "truoc": {
+    "latency_ms": [
+     2.584,
+     3.177,
+     3.374,
+     3.383
+    ],
+    "recall_at_10": 0.9969
+   },
+   "sau": {
+    "latency_ms": [
+     3.197,
+     4.267,
+     4.891,
+     10.567
+    ],
+    "recall_at_10": 1.0,
+    "paths": {
+     "gpu": 60,
+     "gpu+": 36
+    }
+   }
+  },
+  {
+   "filter": "chu = 7",
+   "passing": 1054,
+   "truoc": {
+    "latency_ms": [
+     2.773,
+     3.529,
+     3.913,
+     3.935
+    ],
+    "recall_at_10": 0.9938
+   },
+   "sau": {
+    "latency_ms": [
+     2.714,
+     3.628,
+     4.879,
+     4.963
+    ],
+    "recall_at_10": 0.9969,
+    "paths": {
+     "gpu": 81,
+     "gpu+": 15
+    }
+   }
+  },
+  {
+   "filter": "loai = 31, nam = 2025, chu < 100",
+   "passing": 36,
+   "truoc": {
+    "latency_ms": [
+     35.295,
+     51.957,
+     57.757,
+     63.864
+    ],
+    "recall_at_10": 1.0
+   },
+   "sau": {
+    "latency_ms": [
+     4.684,
+     7.472,
+     8.476,
+     9.879
+    ],
+    "recall_at_10": 1.0,
+    "paths": {
+     "few": 96
+    }
+   }
+  },
+  {
+   "filter": "xa = 1 (loại các láng giềng gần)",
+   "passing": 996817,
+   "truoc": {
+    "latency_ms": [
+     4.295,
+     6.536,
+     6.989,
+     7.274
+    ],
+    "recall_at_10": 0.6469
+   },
+   "sau": {
+    "latency_ms": [
+     7.221,
+     10.742,
+     12.382,
+     13.834
+    ],
+    "recall_at_10": 0.95,
+    "paths": {
+     "gpu": 6,
+     "gpu+": 90
+    }
+   }
+  },
+  {
+   "filter": "không hàng nào (chu = 1000)",
+   "passing": 0,
+   "truoc": {
+    "latency_ms": [
+     41.66,
+     62.208,
+     78.253,
+     115.396
+    ],
+    "recall_at_10": 1.0
+   },
+   "sau": {
+    "latency_ms": [
+     1.343,
+     2.459,
+     3.371,
+     3.494
+    ],
+    "recall_at_10": 1.0,
+    "paths": {
+     "few": 96
+    }
+   }
+  }
+ ],
+ "edge_sweep": [
+  {
+   "edge": 0.5,
+   "filter": "không lọc",
+   "recall_at_10": 0.9938,
+   "latency_ms": [
+    11.3,
+    14.37,
+    14.693,
+    14.79
+   ]
+  },
+  {
+   "edge": 0.5,
+   "filter": "xa = 1 (loại các láng giềng gần)",
+   "recall_at_10": 0.95,
+   "latency_ms": [
+    5.881,
+    34.036,
+    38.74,
+    40.241
+   ]
+  },
+  {
+   "edge": 0.5,
+   "filter": "loai = 31",
+   "recall_at_10": 0.9938,
+   "latency_ms": [
+    8.721,
+    9.884,
+    10.154,
+    10.236
+   ]
+  },
+  {
+   "edge": 0.25,
+   "filter": "không lọc",
+   "recall_at_10": 0.9969,
+   "latency_ms": [
+    2.869,
+    3.953,
+    4.369,
+    4.532
+   ]
+  },
+  {
+   "edge": 0.25,
+   "filter": "xa = 1 (loại các láng giềng gần)",
+   "recall_at_10": 1.0,
+   "latency_ms": [
+    18.581,
+    32.808,
+    42.327,
+    46.132
+   ]
+  },
+  {
+   "edge": 0.25,
+   "filter": "loai = 31",
+   "recall_at_10": 1.0,
+   "latency_ms": [
+    4.174,
+    89.453,
+    92.636,
+    93.349
+   ]
+  },
+  {
+   "edge": 0.1,
+   "filter": "không lọc",
+   "recall_at_10": 1.0,
+   "latency_ms": [
+    5.924,
+    32.771,
+    34.779,
+    35.639
+   ]
+  },
+  {
+   "edge": 0.1,
+   "filter": "xa = 1 (loại các láng giềng gần)",
+   "recall_at_10": 1.0,
+   "latency_ms": [
+    11.118,
+    13.797,
+    14.66,
+    15.038
+   ]
+  },
+  {
+   "edge": 0.1,
+   "filter": "loai = 31",
+   "recall_at_10": 1.0,
+   "latency_ms": [
+    4.875,
+    50.072,
+    54.881,
+    56.004
+   ]
+  }
+ ],
+ "keep_warm": [
+  {
+   "beat_period_s": null,
+   "pause_s": 0.2,
+   "latency_ms": [
+    4.807,
+    6.366,
+    7.012,
+    7.173
+   ]
+  },
+  {
+   "beat_period_s": null,
+   "pause_s": 1.0,
+   "latency_ms": [
+    84.282,
+    87.311,
+    87.828,
+    87.957
+   ]
+  },
+  {
+   "beat_period_s": 0.002,
+   "pause_s": 0.2,
+   "latency_ms": [
+    4.053,
+    20.161,
+    42.4,
+    47.959
+   ]
+  },
+  {
+   "beat_period_s": 0.002,
+   "pause_s": 1.0,
+   "latency_ms": [
+    5.582,
+    7.233,
+    7.472,
+    7.532
+   ]
+  },
+  {
+   "beat_period_s": 0.005,
+   "pause_s": 0.2,
+   "latency_ms": [
+    5.601,
+    8.888,
+    10.974,
+    11.495
+   ]
+  },
+  {
+   "beat_period_s": 0.005,
+   "pause_s": 1.0,
+   "latency_ms": [
+    4.738,
+    9.387,
+    9.882,
+    10.006
+   ]
+  },
+  {
+   "beat_period_s": 0.01,
+   "pause_s": 0.2,
+   "latency_ms": [
+    5.841,
+    11.54,
+    16.3,
+    17.489
+   ]
+  },
+  {
+   "beat_period_s": 0.01,
+   "pause_s": 1.0,
+   "latency_ms": [
+    6.19,
+    12.092,
+    13.151,
+    13.416
+   ]
+  }
+ ]
+}

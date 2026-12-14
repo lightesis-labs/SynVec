@@ -1,0 +1,746 @@
+{
+ "meta": {
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.5",
+  "numpy": "2.5.4",
+  "redis_py": "8.2.0",
+  "n": 1000000,
+  "dim": 768,
+  "queries": 32,
+  "reps": 3,
+  "seed": 2026,
+  "k": 10
+ },
+ "load": {
+  "rows": 1000000,
+  "seconds": 30.0,
+  "rows_per_s": 33322,
+  "used_memory_mb": 3723.3,
+  "redis_version": "8.12.2",
+  "ping_ms": [
+   0.366,
+   0.555,
+   0.647,
+   1.395
+  ],
+  "quick": false
+ },
+ "flat": {
+  "build_s": 44.3,
+  "index_extra_mb": 3689.5,
+  "ping_ms": [
+   0.37,
+   0.51,
+   0.574,
+   0.805
+  ],
+  "workers": "{'search-workers': '16'}",
+  "quick": false,
+  "plans": [
+   {
+    "filter": "không lọc",
+    "result": {
+     "latency_ms": [
+      225.596,
+      288.681,
+      307.092,
+      357.58
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "loai = 0",
+    "result": {
+     "latency_ms": [
+      194.666,
+      240.934,
+      259.643,
+      275.4
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "loai = 31",
+    "result": {
+     "latency_ms": [
+      10.79,
+      17.927,
+      21.022,
+      21.09
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "nam từ 2013",
+    "result": {
+     "latency_ms": [
+      325.182,
+      463.623,
+      502.025,
+      502.317
+     ],
+     "recall_at_10": 0.9688,
+     "recall_min": 0.0
+    }
+   },
+   {
+    "filter": "nam 2020-2025 và loai 0-3",
+    "result": {
+     "latency_ms": [
+      131.995,
+      176.125,
+      231.361,
+      246.722
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "chu = 7",
+    "result": {
+     "latency_ms": [
+      2.521,
+      4.089,
+      4.67,
+      6.258
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "loai = 31, nam = 2025, chu < 100",
+    "result": {
+     "latency_ms": [
+      3.101,
+      3.65,
+      4.308,
+      5.02
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "xa = 1 (loại các láng giềng gần)",
+    "result": {
+     "latency_ms": [
+      501.346,
+      501.848,
+      502.278,
+      502.52
+     ],
+     "recall_at_10": 0.0,
+     "recall_min": 0.0
+    }
+   },
+   {
+    "filter": "không hàng nào (chu = 1000)",
+    "result": {
+     "latency_ms": [
+      0.7,
+      1.162,
+      1.341,
+      1.537
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   }
+  ],
+  "concurrent_unfiltered": [
+   {
+    "clients": 1,
+    "queries_per_s": 4.1,
+    "latency_ms": [
+     232.96,
+     303.841,
+     326.783,
+     332.094
+    ]
+   },
+   {
+    "clients": 2,
+    "queries_per_s": 6.7,
+    "latency_ms": [
+     287.266,
+     381.374,
+     389.193,
+     390.82
+    ]
+   },
+   {
+    "clients": 4,
+    "queries_per_s": 8.9,
+    "latency_ms": [
+     448.245,
+     501.858,
+     501.939,
+     501.987
+    ]
+   },
+   {
+    "clients": 8,
+    "queries_per_s": 15.8,
+    "latency_ms": [
+     502.218,
+     508.101,
+     519.439,
+     519.633
+    ]
+   },
+   {
+    "clients": 16,
+    "queries_per_s": 31.2,
+    "latency_ms": [
+     505.59,
+     525.015,
+     552.741,
+     562.219
+    ]
+   }
+  ]
+ },
+ "synvec": {
+  "gpu": "NVIDIA GeForce RTX 4070",
+  "plans": [
+   {
+    "filter": "không lọc",
+    "pre": {
+     "latency_ms": [
+      2.565,
+      29.813,
+      30.514,
+      31.314
+     ],
+     "recall_at_10": 0.9844,
+     "recall_min": 0.8
+    }
+   },
+   {
+    "filter": "loai = 0",
+    "pre": {
+     "latency_ms": [
+      2.484,
+      3.129,
+      3.292,
+      3.595
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    },
+    "part": {
+     "latency_ms": [
+      1.077,
+      1.452,
+      1.732,
+      2.263
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "loai = 31",
+    "pre": {
+     "latency_ms": [
+      2.484,
+      3.316,
+      3.698,
+      3.905
+     ],
+     "recall_at_10": 0.9875,
+     "recall_min": 0.9
+    },
+    "part": {
+     "latency_ms": [
+      0.648,
+      1.378,
+      1.87,
+      1.984
+     ],
+     "recall_at_10": 0.9875,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "nam từ 2013",
+    "pre": {
+     "latency_ms": [
+      2.367,
+      3.16,
+      3.735,
+      3.919
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "nam 2020-2025 và loai 0-3",
+    "pre": {
+     "latency_ms": [
+      2.259,
+      2.85,
+      3.238,
+      3.71
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "chu = 7",
+    "pre": {
+     "latency_ms": [
+      2.382,
+      3.137,
+      3.302,
+      3.554
+     ],
+     "recall_at_10": 0.9938,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "loai = 31, nam = 2025, chu < 100",
+    "pre": {
+     "latency_ms": [
+      38.377,
+      57.66,
+      62.572,
+      69.815
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    },
+    "part": {
+     "latency_ms": [
+      0.668,
+      1.211,
+      1.553,
+      1.803
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "xa = 1 (loại các láng giềng gần)",
+    "pre": {
+     "latency_ms": [
+      2.377,
+      31.139,
+      31.898,
+      32.524
+     ],
+     "recall_at_10": 0.6469,
+     "recall_min": 0.2
+    }
+   },
+   {
+    "filter": "không hàng nào (chu = 1000)",
+    "pre": {
+     "latency_ms": [
+      32.624,
+      44.993,
+      49.12,
+      65.952
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   }
+  ],
+  "pause_between_queries": [
+   {
+    "pause_s": 0.0,
+    "latency_ms": [
+     4.231,
+     5.499,
+     6.091,
+     6.419
+    ]
+   },
+   {
+    "pause_s": 0.05,
+    "latency_ms": [
+     5.033,
+     8.791,
+     9.738,
+     9.755
+    ]
+   },
+   {
+    "pause_s": 0.2,
+    "latency_ms": [
+     72.264,
+     75.764,
+     77.119,
+     77.207
+    ]
+   },
+   {
+    "pause_s": 1.0,
+    "latency_ms": [
+     73.097,
+     75.341,
+     75.618,
+     75.688
+    ]
+   }
+  ],
+  "heartbeat": [
+   {
+    "beat_period_s": 0.05,
+    "pause_s": 0.2,
+    "latency_ms": [
+     6.187,
+     14.917,
+     89.393,
+     121.293
+    ]
+   },
+   {
+    "beat_period_s": 0.05,
+    "pause_s": 1.0,
+    "latency_ms": [
+     6.627,
+     13.685,
+     15.726,
+     16.236
+    ]
+   },
+   {
+    "beat_period_s": 0.1,
+    "pause_s": 0.2,
+    "latency_ms": [
+     30.387,
+     86.504,
+     136.783,
+     141.529
+    ]
+   },
+   {
+    "beat_period_s": 0.1,
+    "pause_s": 1.0,
+    "latency_ms": [
+     9.681,
+     62.467,
+     71.827,
+     74.167
+    ]
+   }
+  ]
+ },
+ "hnsw": {
+  "build_s": 668.9,
+  "index_extra_mb": 4035.2,
+  "ping_ms": [
+   0.398,
+   6.767,
+   16.51,
+   27.553
+  ],
+  "workers": "{'search-workers': '16'}",
+  "quick": false,
+  "plans": [
+   {
+    "filter": "không lọc",
+    "ef10": {
+     "latency_ms": [
+      2.335,
+      9.163,
+      17.222,
+      18.286
+     ],
+     "recall_at_10": 0.8781,
+     "recall_min": 0.0
+    },
+    "ef50": {
+     "latency_ms": [
+      2.043,
+      3.22,
+      3.724,
+      3.803
+     ],
+     "recall_at_10": 0.975,
+     "recall_min": 0.6
+    },
+    "ef100": {
+     "latency_ms": [
+      2.598,
+      4.129,
+      4.739,
+      4.928
+     ],
+     "recall_at_10": 0.9875,
+     "recall_min": 0.7
+    },
+    "ef200": {
+     "latency_ms": [
+      3.868,
+      5.592,
+      7.346,
+      8.087
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    },
+    "ef400": {
+     "latency_ms": [
+      4.88,
+      7.31,
+      7.678,
+      7.837
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "loai = 0",
+    "ef50": {
+     "latency_ms": [
+      1.991,
+      2.643,
+      4.684,
+      5.531
+     ],
+     "recall_at_10": 0.95,
+     "recall_min": 0.7
+    },
+    "ef200": {
+     "latency_ms": [
+      3.17,
+      4.609,
+      5.146,
+      5.377
+     ],
+     "recall_at_10": 0.9969,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "loai = 31",
+    "ef50": {
+     "latency_ms": [
+      9.793,
+      12.681,
+      13.194,
+      13.314
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    },
+    "ef200": {
+     "latency_ms": [
+      8.301,
+      10.514,
+      12.714,
+      13.647
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "nam từ 2013",
+    "ef50": {
+     "latency_ms": [
+      2.303,
+      3.022,
+      4.945,
+      5.781
+     ],
+     "recall_at_10": 0.9688,
+     "recall_min": 0.7
+    },
+    "ef200": {
+     "latency_ms": [
+      3.472,
+      4.811,
+      5.483,
+      5.527
+     ],
+     "recall_at_10": 0.9875,
+     "recall_min": 0.9
+    }
+   },
+   {
+    "filter": "nam 2020-2025 và loai 0-3",
+    "ef50": {
+     "latency_ms": [
+      3.314,
+      4.254,
+      5.715,
+      6.301
+     ],
+     "recall_at_10": 0.8906,
+     "recall_min": 0.5
+    },
+    "ef200": {
+     "latency_ms": [
+      4.665,
+      8.818,
+      69.929,
+      97.196
+     ],
+     "recall_at_10": 0.9375,
+     "recall_min": 0.7
+    }
+   },
+   {
+    "filter": "chu = 7",
+    "ef50": {
+     "latency_ms": [
+      1.982,
+      2.352,
+      2.707,
+      2.838
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    },
+    "ef200": {
+     "latency_ms": [
+      2.074,
+      2.398,
+      2.555,
+      2.612
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "loai = 31, nam = 2025, chu < 100",
+    "ef50": {
+     "latency_ms": [
+      2.799,
+      3.658,
+      3.706,
+      3.719
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    },
+    "ef200": {
+     "latency_ms": [
+      2.833,
+      3.161,
+      3.286,
+      3.32
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   },
+   {
+    "filter": "xa = 1 (loại các láng giềng gần)",
+    "ef50": {
+     "latency_ms": [
+      2.817,
+      4.215,
+      5.523,
+      5.937
+     ],
+     "recall_at_10": 0.8937,
+     "recall_min": 0.6
+    },
+    "ef200": {
+     "latency_ms": [
+      4.243,
+      7.096,
+      8.13,
+      8.419
+     ],
+     "recall_at_10": 0.975,
+     "recall_min": 0.8
+    }
+   },
+   {
+    "filter": "không hàng nào (chu = 1000)",
+    "ef50": {
+     "latency_ms": [
+      0.702,
+      1.483,
+      1.605,
+      1.615
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    },
+    "ef200": {
+     "latency_ms": [
+      0.655,
+      0.975,
+      1.146,
+      1.171
+     ],
+     "recall_at_10": 1.0,
+     "recall_min": 1.0
+    }
+   }
+  ],
+  "concurrent_unfiltered": [
+   {
+    "clients": 1,
+    "queries_per_s": 0.0,
+    "latency_ms": [
+     30024.598,
+     30024.598,
+     30024.598,
+     30024.598
+    ]
+   },
+   {
+    "clients": 2,
+    "queries_per_s": 938.9,
+    "latency_ms": [
+     2.028,
+     3.13,
+     4.453,
+     5.987
+    ]
+   },
+   {
+    "clients": 4,
+    "queries_per_s": 1549.3,
+    "latency_ms": [
+     2.457,
+     3.826,
+     4.903,
+     14.43
+    ]
+   },
+   {
+    "clients": 8,
+    "queries_per_s": 1894.0,
+    "latency_ms": [
+     3.818,
+     7.187,
+     11.663,
+     26.844
+    ]
+   },
+   {
+    "clients": 16,
+    "queries_per_s": 2174.9,
+    "latency_ms": [
+     6.615,
+     13.342,
+     17.931,
+     41.508
+    ]
+   }
+  ]
+ }
+}

@@ -1,0 +1,60 @@
+{
+ "unit": "ms",
+ "scale": [
+  {
+   "n": 16000000,
+   "duck_group": 648.14,
+   "duck_join": 31.21,
+   "duck_sort": 1732.86,
+   "upload_ms": 497.0,
+   "synbit_group": 207.84,
+   "synbit_join": 312.58,
+   "synbit_sort": 292.74,
+   "vram_mib_columns_and_peak": 403,
+   "ok": true
+  },
+  {
+   "n": 64000000,
+   "duck_group": 9313.66,
+   "duck_join": 118.62,
+   "duck_sort": 6033.85,
+   "upload_ms": 391.6,
+   "synbit_group": 512.57,
+   "synbit_join": 1418.07,
+   "synbit_sort": 1479.14,
+   "vram_mib_columns_and_peak": 980,
+   "ok": true
+  }
+ ],
+ "writes": {
+  "n": 16000000,
+  "batches": [
+   {
+    "batch": 1000,
+    "synbit_main_plus_delta_ms": 231.62,
+    "duck_insert_ms": 2.53,
+    "duck_query_ms": 3582.79
+   },
+   {
+    "batch": 10000,
+    "synbit_main_plus_delta_ms": 353.42,
+    "duck_insert_ms": 3.72,
+    "duck_query_ms": 4086.87
+   },
+   {
+    "batch": 100000,
+    "synbit_main_plus_delta_ms": 315.54,
+    "duck_insert_ms": 11.99,
+    "duck_query_ms": 4261.8
+   },
+   {
+    "batch": 1000000,
+    "synbit_main_plus_delta_ms": 987.18,
+    "duck_insert_ms": 8.88,
+    "duck_query_ms": 4806.0
+   }
+  ],
+  "resident_group_ms": 179.72,
+  "reupload_ms": 85.19
+ }
+}

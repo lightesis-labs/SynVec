@@ -1,0 +1,34 @@
+{
+ "duckdb": "2.0.1",
+ "repeats": 5,
+ "unit": "ms",
+ "rows": [
+  {
+   "n": 1000000,
+   "duck_group": 21.65,
+   "duck_join": 1.76,
+   "duck_sort": 27.8,
+   "synbit_group": 12.29,
+   "synbit_join": 13.21,
+   "synbit_sort": 10.57
+  },
+  {
+   "n": 4000000,
+   "duck_group": 127.7,
+   "duck_join": 3.91,
+   "duck_sort": 100.07,
+   "synbit_group": 141.32,
+   "synbit_join": 112.64,
+   "synbit_sort": 95.09
+  },
+  {
+   "n": 16000000,
+   "duck_group": 1860.03,
+   "duck_join": 27.18,
+   "duck_sort": 1563.26,
+   "synbit_group": 180.81,
+   "synbit_join": 364.08,
+   "synbit_sort": 223.85
+  }
+ ]
+}

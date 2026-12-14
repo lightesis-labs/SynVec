@@ -1,0 +1,283 @@
+{
+ "gpu_note": "RTX 4070 12 GB dùng chung với agent khác",
+ "os": "Windows-11-10.0.26300-SP0",
+ "python": "3.14.5",
+ "numpy": "2.5.4",
+ "n": 1000000,
+ "dim": 768,
+ "deleted_fraction": 0.01,
+ "deleted_rows": 9972,
+ "seed": 2026,
+ "scale": 0.35713472962379456,
+ "runs": [
+  {
+   "mode": "rebuild",
+   "phases_s": {
+    "imports": 0.3043617999937851,
+    "gpu_init": 0.08945369999855757,
+    "read_float32_s": 1.3448605999874417,
+    "scale_s": 0.4964441999909468,
+    "encode_upload_s": 5.655753200000618,
+    "search_init_s": 0.012804199999663979
+   },
+   "first_answer_s": 7.935933,
+   "ready_s": 7.935933,
+   "ram_ready_s": 7.894504700001562,
+   "latency_ms_ssd_rerank": null,
+   "latency_ms_ram_rerank": [
+    2.23,
+    3.175,
+    27.639,
+    29.826
+   ],
+   "queries_during_warmup": 0,
+   "process_s": 8.2835611999908,
+   "wall_s": 8.500967200001469,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot",
+   "phases_s": {
+    "imports": 0.295304799976293,
+    "gpu_init": 0.07206479998421855,
+    "read_s": 0.3941325999912806,
+    "crc_s": 0.05920610000612214,
+    "upload_s": 0.16638040001271293,
+    "search_init_s": 0.0093044999812264
+   },
+   "first_answer_s": 1.0362900000000002,
+   "ram_ready_s": 2.3394452999928035,
+   "latency_ms_ssd_rerank": [
+    31.792,
+    35.334,
+    36.619,
+    36.79
+   ],
+   "latency_ms_ram_rerank": [
+    2.032,
+    2.544,
+    3.219,
+    3.549
+   ],
+   "queries_during_warmup": 43,
+   "process_s": 2.552069199999096,
+   "wall_s": 2.7551040000107605,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot_buffered",
+   "phases_s": {
+    "imports": 0.24068370001623407,
+    "gpu_init": 0.07454949998646043,
+    "read_s": 0.3214954999857582,
+    "crc_s": 0.058103199990000576,
+    "upload_s": 0.1521540000103414,
+    "search_init_s": 0.010249999992083758
+   },
+   "first_answer_s": 0.890637,
+   "ram_ready_s": 2.213393400015775,
+   "latency_ms_ssd_rerank": [
+    29.688,
+    34.792,
+    37.13,
+    38.284
+   ],
+   "latency_ms_ram_rerank": [
+    2.149,
+    2.606,
+    2.751,
+    2.894
+   ],
+   "queries_during_warmup": 45,
+   "process_s": 2.4332560000184458,
+   "wall_s": 2.6646561000088695,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "rebuild",
+   "phases_s": {
+    "imports": 0.32655669999076054,
+    "gpu_init": 0.07497869999497198,
+    "read_float32_s": 1.3363792999880388,
+    "scale_s": 0.5572851999895647,
+    "encode_upload_s": 5.903887000022223,
+    "search_init_s": 0.017973800015170127
+   },
+   "first_answer_s": 8.251185000000001,
+   "ready_s": 8.251185000000001,
+   "ram_ready_s": 8.201287999982014,
+   "latency_ms_ssd_rerank": null,
+   "latency_ms_ram_rerank": [
+    2.669,
+    25.576,
+    31.042,
+    31.885
+   ],
+   "queries_during_warmup": 0,
+   "process_s": 8.782183799979975,
+   "wall_s": 9.178741000010632,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot",
+   "phases_s": {
+    "imports": 0.3459902000031434,
+    "gpu_init": 0.09040629997616634,
+    "read_s": 0.40793549999943934,
+    "crc_s": 0.0733345000189729,
+    "upload_s": 0.17007739999098703,
+    "search_init_s": 0.011790199991082773
+   },
+   "first_answer_s": 1.151331,
+   "ram_ready_s": 2.7930432000139263,
+   "latency_ms_ssd_rerank": [
+    35.349,
+    127.387,
+    157.681,
+    160.687
+   ],
+   "latency_ms_ram_rerank": [
+    2.468,
+    3.374,
+    4.843,
+    7.775
+   ],
+   "queries_during_warmup": 32,
+   "process_s": 3.0838782000064384,
+   "wall_s": 3.4439363999990746,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot_buffered",
+   "phases_s": {
+    "imports": 0.2872547000006307,
+    "gpu_init": 0.08278149997931905,
+    "read_s": 0.34639079999760725,
+    "crc_s": 0.07318179999128915,
+    "upload_s": 0.15351980002014898,
+    "search_init_s": 0.00902739999582991
+   },
+   "first_answer_s": 1.062132,
+   "ram_ready_s": 2.4045095999899786,
+   "latency_ms_ssd_rerank": [
+    33.233,
+    41.191,
+    82.14,
+    106.332
+   ],
+   "latency_ms_ram_rerank": [
+    2.199,
+    2.651,
+    3.804,
+    7.201
+   ],
+   "queries_during_warmup": 42,
+   "process_s": 2.6520538999757264,
+   "wall_s": 2.9562124999938533,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "rebuild",
+   "phases_s": {
+    "imports": 0.29966990000684746,
+    "gpu_init": 0.10145190000184812,
+    "read_float32_s": 1.3743956999969669,
+    "scale_s": 0.5144648999848869,
+    "encode_upload_s": 5.548597499990137,
+    "search_init_s": 0.014393499994184822
+   },
+   "first_answer_s": 7.886341,
+   "ready_s": 7.886341,
+   "ram_ready_s": 7.840908199985279,
+   "latency_ms_ssd_rerank": null,
+   "latency_ms_ram_rerank": [
+    2.546,
+    23.96,
+    30.234,
+    31.041
+   ],
+   "queries_during_warmup": 0,
+   "process_s": 8.399624000012409,
+   "wall_s": 8.712960500008194,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot",
+   "phases_s": {
+    "imports": 0.3601302000170108,
+    "gpu_init": 0.09143150001182221,
+    "read_s": 0.3882349999912549,
+    "crc_s": 0.07151720000547357,
+    "upload_s": 0.17426460000569932,
+    "search_init_s": 0.013730200007557869
+   },
+   "first_answer_s": 1.145046,
+   "ram_ready_s": 2.4870822000084445,
+   "latency_ms_ssd_rerank": [
+    33.179,
+    38.523,
+    41.256,
+    41.846
+   ],
+   "latency_ms_ram_rerank": [
+    2.281,
+    2.951,
+    3.169,
+    3.643
+   ],
+   "queries_during_warmup": 42,
+   "process_s": 2.7318293999996968,
+   "wall_s": 2.994043699989561,
+   "same_as_numpy": true
+  },
+  {
+   "mode": "snapshot_buffered",
+   "phases_s": {
+    "imports": 0.3490430999954697,
+    "gpu_init": 0.10145509999711066,
+    "read_s": 0.3326103999861516,
+    "crc_s": 0.057089600013569,
+    "upload_s": 0.16864359998726286,
+    "search_init_s": 0.01213580000330694
+   },
+   "first_answer_s": 1.062538,
+   "ram_ready_s": 2.468451599997934,
+   "latency_ms_ssd_rerank": [
+    33.232,
+    43.418,
+    84.451,
+    110.207
+   ],
+   "latency_ms_ram_rerank": [
+    2.237,
+    3.027,
+    3.487,
+    3.5
+   ],
+   "queries_during_warmup": 41,
+   "process_s": 2.713345500000287,
+   "wall_s": 3.000715100002708,
+   "same_as_numpy": true
+  }
+ ],
+ "refusals": [
+  {
+   "case": "lật 1 byte giữa cột",
+   "refused": "dữ liệu sai CRC"
+  },
+  {
+   "case": "lật 1 byte tiêu đề",
+   "refused": "tiêu đề sai CRC"
+  },
+  {
+   "case": "lật 1 byte đánh dấu sống",
+   "refused": "dữ liệu sai CRC"
+  },
+  {
+   "case": "cắt cụt 1 MiB",
+   "refused": "tệp bị cắt cụt: 767959040 < 769007616"
+  }
+ ],
+ "snapshot_write_s": 1.3550604000047315,
+ "snapshot_bytes": 769007616
+}

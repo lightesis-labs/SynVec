@@ -1,0 +1,39 @@
+{
+ "unit": "ms",
+ "scale": [],
+ "writes": {
+  "n": 16000000,
+  "batches": [
+   {
+    "batch": 1000,
+    "synbit_main_plus_delta_ms": 203.3,
+    "duck_insert_ms": 1.42,
+    "duck_query_after_insert_ms": 1644.67,
+    "duck_query_without_delta_ms": 1456.42
+   },
+   {
+    "batch": 10000,
+    "synbit_main_plus_delta_ms": 240.57,
+    "duck_insert_ms": 1.66,
+    "duck_query_after_insert_ms": 1861.95,
+    "duck_query_without_delta_ms": 1699.32
+   },
+   {
+    "batch": 100000,
+    "synbit_main_plus_delta_ms": 230.97,
+    "duck_insert_ms": 7.86,
+    "duck_query_after_insert_ms": 1884.79,
+    "duck_query_without_delta_ms": 1649.75
+   },
+   {
+    "batch": 1000000,
+    "synbit_main_plus_delta_ms": 654.35,
+    "duck_insert_ms": 7.21,
+    "duck_query_after_insert_ms": 2556.18,
+    "duck_query_without_delta_ms": 1868.4
+   }
+  ],
+  "resident_group_ms": 80.15,
+  "reupload_ms": 27.05
+ }
+}
