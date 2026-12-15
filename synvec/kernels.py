@@ -35,9 +35,10 @@ SLOTS = 32            # số đoạn xếp lệnh chung một lần chờ card; 
 # nhân chấm điểm nhận đúng 1, 2, 4, 8 hoặc 16 câu một lượt: lượt m câu dùng cỡ nhỏ nhất đủ chứa. 32 câu không lợi
 # hơn 16 (RTX 4070, 1 triệu x 768: chờ card 10,9 ms so với 4,9 ms)
 WIDTHS = (1, 2, 4, 8, 16)
-# trần lượt mặc định: với 16-24 người hỏi cùng lúc, lượt 8 để hai lượt chạy gối nhau nên nhanh hơn lượt 16 khoảng 10%.
-# 16 lợi cho search_many nhiều câu (+22%) và từ 32 người hỏi trở lên (+7..20%), bật bằng max_batch=16. Đo: bench_batch.py
-DEFAULT_BATCH = 8
+# trần lượt mặc định. Cỡ lượt thật tự chọn theo hàng chờ (batching.py): hàng ngắn lấy nửa trần để hai lượt gối nhau,
+# hàng dài lấy cả trần. Đo xen kẽ trần 8 và 16 cố định (results_batch_cap.json, q/s): 12 luồng 935/905, 16 luồng
+# 1003/909, 24 luồng 1124/1264, 32 luồng 1064/1320; search_many nhiều câu +22% với 16. Chọn tự động để lấy cả hai mặt.
+DEFAULT_BATCH = 16
 
 
 def width_for(m):
@@ -438,7 +439,9 @@ def pack_bits(codes):
 
 def query_bits(qcode):
     """Mã 1 bit của một câu hỏi từ mã 8 bit của nó (int32[4 * words])."""
-    return pack_bits(qcode.astype(np.int8).view(np.uint32)[:, None])[:, 0]
+    dims = np.zeros(-(-len(qcode) // 32) * 32, bool)                # đệm cho đủ từ 32 bit (như pack_bits: chiều thừa = 0)
+    dims[:len(qcode)] = qcode.astype(np.int8) > 0
+    return np.packbits(dims, bitorder="little").view("<u4").astype(np.uint32)   # chiều d: bit d % 32 của từ d // 32
 
 
 def cpu_hamming(bits, used, queries, chunk=4096):

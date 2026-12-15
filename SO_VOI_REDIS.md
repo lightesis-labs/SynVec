@@ -77,7 +77,9 @@ dùng chung nên nhiễu): các tính năng này đều trong khoảng 4–7 ms 
 không lọc (`CSDL.md`, mục 7, `results_features.json`). **Chưa đo lại Redis** (dựng HNSW ~11 phút); số Redis ở các mục
 trên là của lần đo cũ trên cùng máy.
 
-Còn thua Redis HNSW: thông lượng khi 8–16 client hỏi cùng lúc (khoảng 500–800 câu/giây so với ~2000), tốc độ ghi
+Sau đợt tối ưu đồng thời (cùng ngày; `CSDL.md` mục 7): 1 triệu vector 768 chiều, quét chính xác đạt ~870 câu/giây ở 8 luồng, ~1.430 ở 16, ~1.880 ở 32 (trước đó ~500–800 ở 8–16). Redis HNSW ở lần đo cũ là ~1.900–2.200 (gần đúng, 16 luồng tìm kiếm); **chưa đo lại cạnh nhau**.
+
+Còn thua Redis HNSW: thông lượng khi dưới 16 client hỏi cùng lúc, tốc độ ghi
 (Redis tắt lưu đĩa), và chưa đo qua cổng mạng. Hơn Redis: lọc đúng và linh hoạt không cần chỉnh `ef`, dựng chỉ mục trong
 vài giây, thuật toán chấm điểm tự thiết kế (có vòng lặp, rẽ nhánh) chạy ngay trên card cho mọi hàng; Redis chỉ có sẵn biểu thức
 cố định trong truy vấn (chưa đối chiếu kỹ giới hạn của chúng).

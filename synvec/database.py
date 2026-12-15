@@ -69,7 +69,7 @@ class Database:
                  compact_ratio=0.3, keep_warm_ms=5.0, max_batch=K.DEFAULT_BATCH, keep_warm_idle_s=10.0):
         """keep_warm_ms: trong keep_warm_idle_s giây sau câu hỏi gần nhất, cứ từng này mili giây gọi card một lần để nó
         không hạ xung nhịp (câu hỏi thưa khỏi trễ); hết cửa sổ đó thì để card nghỉ. 0: tắt.
-        max_batch: số câu hỏi đến cùng lúc được gộp vào một lượt quét (1 = xử lý từng câu, tối đa 16). Mỗi đoạn nằm
+        max_batch: trần số câu gộp vào một lượt quét (1 = xử lý từng câu, tối đa 16; mặc định 16, cỡ lượt thật tự chọn theo hàng chờ). Mỗi đoạn nằm
         trên card giữ sẵn 4 byte điểm cho mỗi hàng và mỗi câu trong lượt (lượt được làm tròn lên 1, 2, 4, 8, 16)."""
         if not is_int(max_batch) or not 1 <= max_batch <= K.WIDTHS[-1]:
             raise BadRequest(f"max_batch phải là số nguyên từ 1 đến {K.WIDTHS[-1]}")

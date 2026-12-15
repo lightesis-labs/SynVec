@@ -93,16 +93,16 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 - **Tìm:** chấm nhanh bằng điểm 8 bit để lấy ứng viên, rồi chấm lại bằng số thực 32 bit. Nếu kết quả cuối nằm
   sát đáy danh sách ứng viên thì tự lấy thêm. Đây là tìm **gần đúng rất cao**, không phải chính xác tuyệt đối.
 - **Gộp câu hỏi (cho nhiều agent):** các câu đến cùng lúc được trả lời chung một lượt quét (tối đa `max_batch`, mặc
-  định 8, cao nhất 16). Không chờ cho đủ lô: chỉ có một người hỏi thì chạy ngay. Mỗi câu vẫn có bộ lọc và k riêng;
+  định 16, cao nhất 16; cỡ lượt thật tự chọn theo số câu đang chờ). Không chờ cho đủ lô: chỉ có một người hỏi thì chạy ngay. Mỗi câu vẫn có bộ lọc và k riêng;
   kết quả giống hệt lúc hỏi từng câu. Đổi lại, card giữ thêm 4 byte cho mỗi hàng và mỗi câu trong lượt (1 triệu
   hàng, 8 câu: 32 MB; 16 câu: 64 MB).
 - **Các lượt chạy gối nhau:** khi card đã chấm điểm chính xác, phần gộp ứng viên và chốt kết quả chạy ở luồng của
   người hỏi, ngoài khoá chung, trong lúc card quét lượt sau. Kết quả vẫn là của đúng thời điểm quét, kể cả khi có
   người ghi, xoá, dọn hoặc đóng bộ xen vào. Đường CPU và đoạn không giữ vector trên card thì làm như cũ.
-- **Khi nào đặt `max_batch` = 16:** gửi nhiều câu một lần (`search_many`, 256 câu: 1.427 → 1.746 câu/giây) hoặc có
-  từ vài chục người hỏi cùng lúc (32–64 người: +7 đến +20%). Với 16–24 người hỏi thì 8 nhanh hơn khoảng 5–10% vì hai
-  lượt gối được lên nhau. 32 câu một lượt không lợi hơn 16 (chờ card 10,9 so với 4,9 ms) nên không hỗ trợ. Trên CPU,
-  8 và 16 chưa thấy khác rõ. Đo lại: `python bench_batch.py <thư mục CSDL>`, số thô `results_batch_width.json`.
+- **Cỡ lượt tự chọn (từ 15/12/2026):** hàng chờ ngắn (không quá 12 câu) thì lấy tối đa 8 câu để hai lượt chạy gối
+  nhau; hàng dài hơn thì lấy cả 16 để card làm một lượt lớn. Trước đây phải chọn tay giữa 8 (nhanh hơn khi 16–24 người
+  hỏi) và 16 (nhanh hơn khi từ 32 người hỏi hoặc `search_many`); nay một mặc định lấy được cả hai. `max_batch` = 1 vẫn là
+  hỏi từng câu. 32 câu một lượt không lợi hơn 16 (chờ card 10,9 so với 4,9 ms) nên không hỗ trợ.
 
 - **Chia nhóm theo miền (`partition_by`, tuỳ chọn, đặt lúc tạo bộ, không đổi được sau đó):** chọn một cột (ví dụ
   khách hàng, loại tài liệu). Các hàng cùng giá trị cột đó nằm chung đoạn (tối đa 256 giá trị có đoạn riêng; giá trị
@@ -353,6 +353,32 @@ Gộp câu cho khoảng **3–3,7 lần** nhiều câu hơn khi 16 agent cùng h
 Riêng phần cho các lượt chạy gối nhau (cùng `max_batch` 8, thư viện, ba lượt đo xen kẽ cũ/mới, kết quả giống từng
 bit, số thô `results_batch_overlap.json`): 1 agent 282 → 283; 8 agent 799 → 969; 16 agent 1.206 → 1.493; 32 agent
 1.173 → 1.406 câu/giây (tức thêm khoảng 14–24%).
+
+### Nhiều người hỏi cùng lúc ở 1 triệu vector 768 chiều (`python bench_concurrency.py`, số thô `results_concurrency.json`, 15/12/2026)
+
+Luồng Python trong một tiến trình, hỏi liên tục 1 triệu vector (RTX 4070 dùng chung, nên coi sai số ±10–15%). Đơn vị câu/giây.
+
+| Luồng | Chính xác | Chính xác + lọc | 1 bit, lấy 500 ứng viên | Cụm, probe=8 |
+|---|---|---|---|---|
+| 1 | 227 | 287 | 76 | 106 |
+| 4 | 474 | 553 | 858 | 112 |
+| 8 | 868 | 896 | 1.325 | 114 |
+| 16 | 1.429 | 1.446 | 1.405 | 105 |
+| 32 | 1.876 | 1.718 | 1.738 | 106 |
+
+Ba thay đổi cho kết quả này (kết quả trả về giống hệt từng bit):
+1. **Người dẫn lượt làm nốt việc của cả lượt** (chọn ứng viên, chấm lại, chốt) ở một luồng, ngoài khoá, thay vì mỗi
+   người hỏi tự làm và tranh nhau GIL. Chi phí chốt một câu giảm 2,1 → ~0,3 ms khi 16 luồng; 16 luồng ~1.040 → ~1.340.
+2. **Cỡ lượt tự chọn** (mục 3). So xen kẽ với cỡ cố định 8 (`bench_batch_cap.py`, `results_batch_cap.json`, trung vị 3 vòng):
+   8/12/16 luồng ngang nhau (864/1.123/1.388 so 865/1.185/1.405); 24 luồng 1.391 → 1.509; 32 luồng 1.382 → 1.794.
+3. **Đóng gói mã 1 bit bằng `np.packbits`** thay vòng lặp Python 192 lần mỗi câu (~2,6 ms CPU): đường 1 bit khi 16
+   luồng từ ~250 lên ~1.400 câu/giây.
+
+Kết quả âm: **đường cụm (probe) không nhanh hơn quét chính xác trên card này** (~105–120 câu/giây ở mọi số luồng, vì 250
+đoạn nhỏ cần khoảng 33 lần chạy nhân và 74 lần chép lên card cho mỗi câu, gộp lô không giúp). Vì vậy không bật gần đúng
+mặc định khi tải cao: nó vừa làm đổi kết quả vừa chậm hơn. Cụm chỉ đáng dùng khi dữ liệu lớn hơn bộ nhớ card hoặc chạy CPU.
+Trần của card: một lượt 16 câu chờ khoảng 8,9 ms (~1.800 câu/giây); nhân chấm điểm do SynBit biên dịch (không dùng tensor
+core) nên bị giới hạn bởi tính toán và băng thông.
 
 ### Một người dùng (`python bench_db.py`, số thô `results_db.json`, 14/12/2026)
 

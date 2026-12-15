@@ -353,7 +353,7 @@ class Collection:
         self.stale = None                      # lý do chỉ mục đang lệch kho (None: khớp)
         self.idle = threading.Condition()      # chờ hết người đọc kho (changes) trước khi đóng kho
         self.readers = 0
-        self.combiner = Combiner(self.lock, self._answer, self.db.max_batch)
+        self.combiner = Combiner(self.lock, self._answer, self.db.max_batch, self._after)
         self.where = {}
         self.gen = 0
         self.dead = 0
@@ -1041,6 +1041,13 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                     if ask.error is not None:
                         raise ask.error
         return [j.out for j in jobs]
+
+    def _after(self, ask):
+        """Chốt kết quả của câu đã có đủ điểm float32 từ card (chạy ngoài khoá chung, do người dẫn làm cho cả lượt)."""
+        if ask.pending is not None:
+            part, cols = ask.pending
+            ask.pending = None
+            self._finish(ask, part, cols)
 
     def _answer(self, batch):
         """Trả lời một lượt câu hỏi (gọi dưới self.lock). Câu chính xác và câu qua chỉ mục 1 bit quét riêng."""

@@ -10,6 +10,7 @@ import numpy as np
 
 from test_core import COLS, DIM, GPU, MODES, SCALE, Base, Reference, clustered, run, workload
 from synvec import BadRequest, Database
+from synvec.batching import Combiner
 
 FILTERS = [{"g": 3}, {"y": [2010, 2014]}, {"g": [0, 2], "y": [2000, 2005]}, {"g": 9}, {"g": 42}, {"g": [0, 9]}]
 
@@ -69,6 +70,15 @@ def changed_after_scan(col, change):
     return lambda: len(done)
 
 
+def scans_for(queued, limit):
+    """Số lượt quét khi `queued` câu cùng xếp hàng: cỡ lượt theo hàng chờ (hàng ngắn lấy nửa trần, hàng dài lấy cả trần)."""
+    c, n = Combiner(None, None, limit), 0
+    while queued:
+        queued -= c._size(queued)
+        n += 1
+    return n
+
+
 class TestBatching(Base):
     def one_by_one(self, col, ref, todo):
         """Đáp án khi hỏi lần lượt, đã đối chiếu với bản tham chiếu; lúc hỏi cùng lúc phải giống từng bit."""
@@ -101,14 +111,14 @@ class TestBatching(Base):
                     self.assertEqual(t.errors, [None] * count)
                     self.assertEqual(got, want)
                     after = col.info()
-                    self.assertEqual(after["scans"] - before["scans"], 1)
+                    self.assertEqual(after["scans"] - before["scans"], scans_for(count, 16))
                     self.assertEqual(after["searches"] - before["searches"], count)
 
     def test_many_queries_in_one_call(self):
         for (mode, gpu, budget), size in ((m, s) for m in MODES for s in (8, 16)):
             with self.subTest(mode=mode, size=size):
-                col, ref, queries = self.build(mode, gpu, budget, **({} if size == 8 else {"max_batch": size}))
-                self.assertEqual(col.db.max_batch, size)             # 8 là mặc định
+                col, ref, queries = self.build(mode, gpu, budget, max_batch=size)
+                self.assertEqual(col.db.max_batch, size)
                 qs = np.concatenate([queries] * 4)[:2 * size + 4]     # ba lượt: hai lượt đầy và một lượt 4 câu
                 want = self.one_by_one(col, ref, [(q, 60, {"g": [0, 9]}, True) for q in qs])
                 before = col.info()["scans"]
@@ -239,7 +249,7 @@ class TestBatching(Base):
                     t = Together([lambda a=a: col.search(*a) for a in todo])
                     wait_queued(col, 7)
                 self.assertEqual([ids_scores(h) for h in t.join()], want)
-                self.assertEqual(col.info()["scans"] - before, -(-7 // size))
+                self.assertEqual(col.info()["scans"] - before, scans_for(7, size))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ Tệp cấu hình (JSON), ví dụ:
   "root": "D:/synvec-data", "host": "127.0.0.1", "port": 7700,
   "gpu": 0, "gpu_budget_mb": 6000, "segment_rows": 1048576,
   "snapshot_every_s": 60, "compact_ratio": 0.3, "max_body_mb": 256, "socket_timeout_s": 60,
-  "backup_dir": "D:/synvec-backup", "max_batch": 8,
+  "backup_dir": "D:/synvec-backup", "max_batch": 16,
   "models": {"embed": {...}, "rerank": {...}},
   "tenants": {"demo": {"keys": {"<sha256 của khoá>": "admin"}}},
   "follow": [{"leader": "http://may-chu:7700", "key": "<khoá replicate của máy chủ>", "tenant": "demo",
@@ -17,8 +17,8 @@ Mỗi khoá thuộc đúng một dự án; dự án chỉ thấy bộ sưu tập
   admin     write + tạo/xoá bộ sưu tập và chương trình điểm, ảnh chụp, dọn, sao lưu
   replicate read + đọc dòng thay đổi (cho máy bản sao)
 gpu: số thứ tự card NVIDIA, null = chạy CPU, "auto" = card số 0 nếu máy có, không thì CPU.
-max_batch (1-16, mặc định 8): số câu hỏi đến cùng lúc được gộp vào một lượt quét. 16 lợi khi gửi nhiều câu một lần
-hoặc có từ vài chục người hỏi cùng lúc trên card.
+max_batch (1-16, mặc định 16): trần số câu hỏi đến cùng lúc được gộp vào một lượt quét. Cỡ lượt thật tự chọn theo
+số câu đang chờ (ít người hỏi: nửa trần để hai lượt gối nhau; đông: cả trần).
 models (tuỳ chọn, cần torch + transformers; xem models.py): tạo vector và xếp hạng lại ngay trên máy chủ. Khi có:
   tạo bộ sưu tập không cần "dim"; upsert nhận "texts" không kèm vector; search nhận "text"/"texts", "rerank",
   "candidates". Không có mô hình vẫn lưu văn bản kèm vector và trả lại được bằng "with_text".
