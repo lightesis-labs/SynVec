@@ -1,0 +1,212 @@
+{
+ "rows": 200000,
+ "results": [
+  {
+   "label": "chính xác, chưa gom cụm",
+   "recall": 1.0,
+   "segments": 1,
+   "qps_1": 469.2,
+   "qps_16": 1543.9
+  },
+  {
+   "label": "gom cụm groups=mỗi cụm một đoạn, chính xác",
+   "recall": 1.0,
+   "segments": 112,
+   "cluster_s": 9.7,
+   "qps_1": 12.6,
+   "qps_16": 58.8
+  },
+  {
+   "label": "groups=mặc định probe=1",
+   "recall": 0.58,
+   "segments": 112,
+   "probe": 1,
+   "qps_1": 499.5,
+   "qps_16": 650.6
+  },
+  {
+   "label": "groups=mặc định probe=2",
+   "recall": 0.713,
+   "segments": 112,
+   "probe": 2,
+   "qps_1": 388.3,
+   "qps_16": 381.4
+  },
+  {
+   "label": "groups=mặc định probe=4",
+   "recall": 0.836,
+   "segments": 112,
+   "probe": 4,
+   "qps_1": 238.8,
+   "qps_16": 244.0
+  },
+  {
+   "label": "groups=mặc định probe=8",
+   "recall": 0.93,
+   "segments": 112,
+   "probe": 8,
+   "qps_1": 141.6,
+   "qps_16": 163.7
+  },
+  {
+   "label": "gom cụm groups=64, chính xác",
+   "recall": 1.0,
+   "segments": 64,
+   "cluster_s": 6.3,
+   "qps_1": 20.9,
+   "qps_16": 110.9
+  },
+  {
+   "label": "groups=64 probe=1",
+   "recall": 0.642,
+   "segments": 64,
+   "probe": 1,
+   "qps_1": 532.3,
+   "qps_16": 686.3
+  },
+  {
+   "label": "groups=64 probe=2",
+   "recall": 0.769,
+   "segments": 64,
+   "probe": 2,
+   "qps_1": 387.3,
+   "qps_16": 450.7
+  },
+  {
+   "label": "groups=64 probe=4",
+   "recall": 0.878,
+   "segments": 64,
+   "probe": 4,
+   "qps_1": 245.3,
+   "qps_16": 308.0
+  },
+  {
+   "label": "groups=64 probe=8",
+   "recall": 0.966,
+   "segments": 64,
+   "probe": 8,
+   "qps_1": 154.3,
+   "qps_16": 225.7
+  },
+  {
+   "label": "gom cụm groups=32, chính xác",
+   "recall": 1.0,
+   "segments": 32,
+   "cluster_s": 5.8,
+   "qps_1": 40.3,
+   "qps_16": 225.7
+  },
+  {
+   "label": "groups=32 probe=1",
+   "recall": 0.694,
+   "segments": 32,
+   "probe": 1,
+   "qps_1": 494.1,
+   "qps_16": 689.4
+  },
+  {
+   "label": "groups=32 probe=2",
+   "recall": 0.798,
+   "segments": 32,
+   "probe": 2,
+   "qps_1": 377.9,
+   "qps_16": 512.7
+  },
+  {
+   "label": "groups=32 probe=4",
+   "recall": 0.895,
+   "segments": 32,
+   "probe": 4,
+   "qps_1": 266.3,
+   "qps_16": 375.7
+  },
+  {
+   "label": "groups=32 probe=8",
+   "recall": 0.967,
+   "segments": 32,
+   "probe": 8,
+   "qps_1": 169.4,
+   "qps_16": 293.7
+  },
+  {
+   "label": "gom cụm groups=16, chính xác",
+   "recall": 1.0,
+   "segments": 16,
+   "cluster_s": 5.8,
+   "qps_1": 62.2,
+   "qps_16": 378.1
+  },
+  {
+   "label": "groups=16 probe=1",
+   "recall": 0.734,
+   "segments": 16,
+   "probe": 1,
+   "qps_1": 489.2,
+   "qps_16": 665.4
+  },
+  {
+   "label": "groups=16 probe=2",
+   "recall": 0.85,
+   "segments": 16,
+   "probe": 2,
+   "qps_1": 370.4,
+   "qps_16": 563.8
+  },
+  {
+   "label": "groups=16 probe=4",
+   "recall": 0.917,
+   "segments": 16,
+   "probe": 4,
+   "qps_1": 291.5,
+   "qps_16": 485.3
+  },
+  {
+   "label": "groups=16 probe=8",
+   "recall": 0.972,
+   "segments": 16,
+   "probe": 8,
+   "qps_1": 178.4,
+   "qps_16": 451.1
+  },
+  {
+   "label": "gom cụm groups=8, chính xác",
+   "recall": 1.0,
+   "segments": 8,
+   "cluster_s": 5.2,
+   "qps_1": 97.5,
+   "qps_16": 594.2
+  },
+  {
+   "label": "groups=8 probe=1",
+   "recall": 0.831,
+   "segments": 8,
+   "probe": 1,
+   "qps_1": 458.2,
+   "qps_16": 700.2
+  },
+  {
+   "label": "groups=8 probe=2",
+   "recall": 0.886,
+   "segments": 8,
+   "probe": 2,
+   "qps_1": 341.3,
+   "qps_16": 657.1
+  },
+  {
+   "label": "groups=8 probe=4",
+   "recall": 0.947,
+   "segments": 8,
+   "probe": 4,
+   "qps_1": 293.7,
+   "qps_16": 606.4
+  },
+  {
+   "label": "groups=8 probe=8",
+   "recall": 0.988,
+   "segments": 8,
+   "probe": 8,
+   "qps_1": 206.5,
+   "qps_16": 557.3
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "1": {
+  "nhân chấm điểm (ms)": 1.83,
+  "chọn ứng viên (ms)": 0.629,
+  "chọn + chấm lại float64 (ms)": 0.706
+ },
+ "4": {
+  "nhân chấm điểm (ms)": 1.926,
+  "chọn ứng viên (ms)": 0.704,
+  "chọn + chấm lại float64 (ms)": 0.854
+ },
+ "8": {
+  "nhân chấm điểm (ms)": 2.076,
+  "chọn ứng viên (ms)": 0.825,
+  "chọn + chấm lại float64 (ms)": 0.988
+ },
+ "16": {
+  "nhân chấm điểm (ms)": 3.404,
+  "chọn ứng viên (ms)": 0.986,
+  "chọn + chấm lại float64 (ms)": 1.314
+ }
+}

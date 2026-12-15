@@ -236,20 +236,21 @@ class TestBatching(Base):
         self.assertEqual(len(col.search(queries[0], 5)), 5)      # lượt sau vẫn chạy
 
     def test_batch_size_is_configurable(self):
-        for bad in (0, 17, 2.0, True):
+        for bad in (0, 33, 2.0, True):
             with self.subTest(bad=bad), self.assertRaises(BadRequest):
                 Database(self.tmp / "bad", gpu=None, snapshot_every_s=0, max_batch=bad)
-        for size in (1, 3, 8, 11):
+        for size in (1, 3, 8, 11, 17, 32):
             with self.subTest(size=size):
                 col, ref, queries = self.build("gpu", GPU, None, max_batch=size)
-                todo = asks(queries, 7)
+                count = 7 if size < 17 else 3 * size // 2     # đủ câu để lượt thật dùng cỡ 16 / 32 (tensor core)
+                todo = asks(queries, count)
                 want = self.one_by_one(col, ref, todo)
                 before = col.info()["scans"]
                 with col.lock:
                     t = Together([lambda a=a: col.search(*a) for a in todo])
-                    wait_queued(col, 7)
+                    wait_queued(col, count)
                 self.assertEqual([ids_scores(h) for h in t.join()], want)
-                self.assertEqual(col.info()["scans"] - before, scans_for(7, size))
+                self.assertEqual(col.info()["scans"] - before, scans_for(count, size))
 
 
 if __name__ == "__main__":

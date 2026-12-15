@@ -17,7 +17,7 @@ Mỗi khoá thuộc đúng một dự án; dự án chỉ thấy bộ sưu tập
   admin     write + tạo/xoá bộ sưu tập và chương trình điểm, ảnh chụp, dọn, sao lưu
   replicate read + đọc dòng thay đổi (cho máy bản sao)
 gpu: số thứ tự card NVIDIA, null = chạy CPU, "auto" = card số 0 nếu máy có, không thì CPU.
-max_batch (1-16, mặc định 16): trần số câu hỏi đến cùng lúc được gộp vào một lượt quét. Cỡ lượt thật tự chọn theo
+max_batch (1-32, mặc định 16): trần số câu hỏi đến cùng lúc được gộp vào một lượt quét. Cỡ lượt thật tự chọn theo
 số câu đang chờ (ít người hỏi: nửa trần để hai lượt gối nhau; đông: cả trần).
 models (tuỳ chọn, cần torch + transformers; xem models.py): tạo vector và xếp hạng lại ngay trên máy chủ. Khi có:
   tạo bộ sưu tập không cần "dim"; upsert nhận "texts" không kèm vector; search nhận "text"/"texts", "rerank",

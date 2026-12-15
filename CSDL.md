@@ -380,6 +380,59 @@ mặc định khi tải cao: nó vừa làm đổi kết quả vừa chậm hơn
 Trần của card: một lượt 16 câu chờ khoảng 8,9 ms (~1.800 câu/giây); nhân chấm điểm do SynBit biên dịch (không dùng tensor
 core) nên bị giới hạn bởi tính toán và băng thông.
 
+### Tensor core, tìm gần đúng theo cụm và chi phí Python (15/12/2026, số thô `results_tensor.json`, `results_probe.json`, `results_card_breakdown.json`)
+
+**Tensor core cho phép chấm điểm 8 bit (`synvec/tensor.py`, `tests/test_tensor.py`).** Với lượt từ 16 câu trở lên
+(card có tensor core, sm_80 trở lên), nhân chấm điểm dùng lệnh `mma` 8 bit thay cho dot4. Là phép cộng số nguyên nên điểm
+**giống hệt từng bit** nhân dot4 (kiểm thử đối chiếu, gồm bộ lọc, hàng ngoài phạm vi, và kích thước bộ đệm khai sai → lỗi
+mã 1, không đọc/ghi). Đặt `SYNVEC_TENSOR=0` để tắt. Trên 1 triệu × 768, một mình nhân chấm điểm (trung vị, ms):
+
+| Cỡ lượt | 1 | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| dot4 | 1,69 | 1,72 | 1,75 | 1,85–1,90 | 2,94–2,97 | 7,71 |
+| tensor core | 1,68 | 1,69 | 1,72 | 2,50–2,53 | 1,84–1,85 | 1,98 |
+
+Lượt 8 câu trở xuống tensor core **chậm hơn** (chỉ có 1 ô mma mỗi hàng, không bù được chi phí), nên chỉ dùng từ lượt 16 câu
+(`MMA_MIN_WIDTH`). Lượt 16 nhanh hơn 1,6 lần, lượt 32 nhanh hơn 3,9 lần; nhờ đó cỡ lượt tối đa nâng được tới 32
+(`max_batch` 1–32; mặc định vẫn 16).
+
+Nhưng **đo từ đầu đến cuối chỉ nhanh hơn rất ít**, vì nhân chấm điểm chỉ là một phần của mỗi lượt (còn chọn ứng viên, chấm
+lại float64, chép kết quả về, tranh khoá card). Câu/giây, trung vị 3 vòng xen kẽ (`bench_tensor.py`):
+
+| Luồng | dot4, lượt ≤16 | tensor core, lượt ≤16 | tensor core, lượt ≤32 |
+|---|---|---|---|
+| 1 | 243 | 247 | 242 |
+| 8 | 859 | 853 | 851 |
+| 16 | 1.394 | 1.411 | 1.404 |
+| 24 | 1.508 | 1.568 | 1.805 |
+| 32 | 1.829 | 1.862 | 1.800 |
+
+Ngang nhau trong sai số (±10%), trừ 24 luồng với lượt 32 (+15%) mà 32 luồng lại không lặp lại (khoảng 1.440–1.800). Kết
+luận: tensor core đúng và nhanh hơn ở mức nhân, nhưng **không phải điểm nghẽn của thông lượng** ở 1 triệu vector; lợi ích
+sẽ lớn hơn khi chiều dài vector hoặc số vector tăng (phần quét chiếm nhiều hơn). Không đổi mặc định.
+
+**Tìm gần đúng theo cụm (`bench_probe.py`, 200.000 × 768, 2 giây mỗi ô).** Quét chính xác một đoạn: 469 câu/giây (1 luồng),
+1.544 (16 luồng). Gom cụm rồi tìm có `probe`:
+
+| Số đoạn (groups) | probe=1 | probe=2 | probe=4 | probe=8 | chính xác trên cụm |
+|---|---|---|---|---|---|
+| 112 (mỗi cụm một đoạn) | 0,58 / 651 | 0,71 / 381 | 0,84 / 244 | 0,93 / 164 | 59 |
+| 32 | 0,69 / 689 | 0,80 / 513 | 0,90 / 376 | 0,97 / 294 | 226 |
+| 8 | 0,83 / 700 | 0,89 / 657 | 0,95 / 606 | 0,99 / 557 | 594 |
+
+(Mỗi ô: độ trùng 10 kết quả đầu với kết quả chính xác / câu giây ở 16 luồng.) **Không cấu hình nào nhanh hơn quét chính xác
+một đoạn (1.544 câu/giây, độ trùng 1,0).** Lý do: một lần gọi nhỏ trên card đã tốn ~2 ms cố định (chạy nhân, chép, đồng bộ,
+chốt kết quả) trong khi quét cả 200.000 vector chỉ ~0,4 ms; probe=1 đọc 1/100 dữ liệu mà vẫn ~500 câu/giây ở 1 luồng, và mỗi
+đoạn thêm phải trả lại chi phí cố định đó (đo ~1,2 ms mỗi đoạn mỗi câu, từ 469 → 97 câu/giây khi 1 → 8 đoạn). Gộp cụm thành ít đoạn hơn giúp (112 → 8 đoạn:
+164 → 557 câu/giây ở probe=8) nhưng vẫn thua quét chính xác. Ước lượng: probe chỉ có thể thắng khi thời gian quét lớn hơn chi
+phí cố định, tức vài chục triệu vector trở lên (chưa đo). Kết luận giữ nguyên: ở ≤1 triệu vector quét chính xác trên card là
+đường nhanh nhất **và** đúng; muốn đuổi kịp HNSW của Redis ở quy mô này cần chỉ mục đồ thị, không phải thêm cụm.
+
+**Chi phí Python (lấy mẫu mỗi 1 ms, 200.000 vector, 16 luồng, ~1.000 câu/giây, 1,3 nhân CPU).** ~80% thời gian của các
+luồng là chờ người dẫn lượt/card; phần còn lại: chuẩn hoá và lượng tử hoá câu hỏi ~10%, người dẫn lượt (card + chốt) ~6%, gộp
+ứng viên ~3%. Không có hàm Python nào chiếm hơn ~5%; trần tăng còn lại nhờ chuyển sang Rust khoảng 10–15% và phải giữ đúng
+phép tính float để kết quả không đổi, nên chưa làm. Điểm nghẽn thật vẫn là khoá card (~92% bận ở 32 luồng).
+
 ### Một người dùng (`python bench_db.py`, số thô `results_db.json`, 14/12/2026)
 
 | Việc | Đo được |

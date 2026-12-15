@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import native, paths  # noqa: F401  (paths: thêm SynBit vào đường dẫn)
+from . import native, paths, tensor  # noqa: F401  (paths: thêm SynBit vào đường dẫn)
 from . import schema as S
 from synbit import rust_core
 from synbit.backends import Runner
@@ -32,9 +32,12 @@ MAX_RUNNERS = 32             # số chương trình điểm giữ sẵn trên ca
 I32_MIN, I32_MAX = -2147483648, 2147483647
 CAP = 2048                   # số ứng viên tối đa card trả về cho một câu trong một đoạn
 SLOTS = 32            # số đoạn xếp lệnh chung một lần chờ card; giữ vùng kết quả ngoài hạn mức ở mức cố định
-# nhân chấm điểm nhận đúng 1, 2, 4, 8 hoặc 16 câu một lượt: lượt m câu dùng cỡ nhỏ nhất đủ chứa. 32 câu không lợi
-# hơn 16 (RTX 4070, 1 triệu x 768: chờ card 10,9 ms so với 4,9 ms)
-WIDTHS = (1, 2, 4, 8, 16)
+# nhân chấm điểm nhận đúng 1, 2, 4, 8, 16 hoặc 32 câu một lượt: lượt m câu dùng cỡ nhỏ nhất đủ chứa. Cỡ 32 chỉ có lợi
+# nhờ tensor core (dot4 thì chờ card 10,9 ms so với 4,9 ms của cỡ 16); đo đầu cuối vẫn không hơn rõ nên mặc định trần là 16
+WIDTHS = (1, 2, 4, 8, 16, 32)
+# từ cỡ này trở lên chấm bằng tensor core (tensor.py, cùng điểm nguyên với nhân dot4): lượt 16 câu 1,85 ms thay vì 2,95 ms,
+# lượt 32 câu 1,98 ms thay vì 7,7 ms; cỡ nhỏ hơn nhân dot4 đã chạm giới hạn băng thông đọc mã (1,7-1,9 ms) và nhanh hơn
+MMA_MIN_WIDTH = 16
 # trần lượt mặc định. Cỡ lượt thật tự chọn theo hàng chờ (batching.py): hàng ngắn lấy nửa trần để hai lượt gối nhau,
 # hàng dài lấy cả trần. Đo xen kẽ trần 8 và 16 cố định (results_batch_cap.json, q/s): 12 luồng 935/905, 16 luồng
 # 1003/909, 24 luồng 1124/1264, 32 luồng 1064/1320; search_many nhiều câu +22% với 16. Chọn tự động để lấy cả hai mặt.
@@ -570,6 +573,10 @@ class GpuKernels:
             Runner(gpu, rust_core.compile_source(src)) for src in (GMAX, SELECT, GATHER, COPY, SCATTER, FILTER, KEYS))
         self.programs = {}                  # khoá chương trình điểm -> Runner, theo thứ tự dùng gần nhất
         self.exact = gpu.load_ptx(EXACT_PTX, "exact")
+        # tensor core cần sm_80 trở lên; SYNVEC_TENSOR=0 buộc dùng nhân dot4 (để so sánh / gỡ lỗi)
+        self.mma = {}
+        if int(gpu.arch.removeprefix("compute_")) >= tensor.MIN_ARCH and os.environ.get("SYNVEC_TENSOR", "1") != "0":
+            self.mma = {w: gpu.load_ptx(tensor.source(w), f"mmascore{w}") for w in self.score if w >= MMA_MIN_WIDTH}
         # một ô trạng thái chung: xếp nhiều nhân nối nhau rồi chỉ kiểm lỗi một lần
         self.status = gpu.alloc(4)
         for r in self._runners():
@@ -684,15 +691,27 @@ class GpuKernels:
         ncols = bounds.shape[1]
         if wait:
             self.begin()
-        (self.hamming if bits else self.score)[w].launch(used, d_out, [words, pitch, ncols],
-                             [(d_codes, words * pitch), queries, (d_out, (w - 1) * pitch + used),
-                              (d_cols, ncols * pitch), self._send("bounds", bounds)])
+        if w in self.mma and not bits:
+            self._mma(w, d_codes, d_cols, d_out, queries, self._send("bounds", bounds), words, pitch, used, ncols)
+        else:
+            (self.hamming if bits else self.score)[w].launch(used, d_out, [words, pitch, ncols],
+                                 [(d_codes, words * pitch), queries, (d_out, (w - 1) * pitch + used),
+                                  (d_cols, ncols * pitch), self._send("bounds", bounds)])
         for j, post in enumerate(posts or ()):
             if post is not None:
                 self._narrow(d_out, (w - 1) * pitch + used, d_cols, ncols, pitch, used, j * pitch, post)
         if wait:
             self.finish()
         return Scan(d_out, pitch, used, m)
+
+    def _mma(self, w, d_codes, d_cols, d_out, queries, bounds, words, pitch, used, ncols):
+        """Chấm điểm bằng tensor core: mỗi warp 16 hàng. Độ dài các vùng nhớ truyền vào để nhân tự kiểm (tensor.py)."""
+        if not used:
+            return
+        sizes = (words * pitch, queries[1], (w - 1) * pitch + used, ncols * pitch, bounds[1])
+        self.gpu.launch(self.mma[w], -(-used // 16) * 32,
+                        [d_codes, queries[0], d_out, d_cols, bounds[0], self.status, *map(C.c_uint64, sizes),
+                         *map(C.c_uint32, (words, pitch, ncols, used))])
 
     def queue(self, slot, scan, wants, d_vec=None, dim=0, q64=None):
         """Xếp lệnh chọn ứng viên cho một lượt quét (và chấm lại float64 nếu có d_vec). Kết quả nằm ở vùng `slot`,
@@ -777,6 +796,9 @@ class GpuKernels:
             r.close()
         self.programs = {}
         self.gpu.unload(self.exact)
+        for fn in self.mma.values():
+            self.gpu.unload(fn)
+        self.mma = {}
         self.status.free()
         for buf in self.bufs.values():
             buf.free()
