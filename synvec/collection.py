@@ -72,6 +72,7 @@ TARGET, C_MAX, EDGE = 50, 800, 0.25
 MAX_PARTS = 256                              # số giá trị chia nhóm có đoạn riêng; thêm nữa vào đoạn chung
 REBALANCE_EVERY = 8                          # cứ từng này lượt trả lời thì xét đổi chỗ đoạn nóng/nguội trên card
 PREFETCH_ROWS, PREFETCH_THREADS = 16, 16     # từng này hàng vector trở lên: đọc song song để ổ SSD có hàng đợi sâu
+PREFETCH_PROBES, COLD_READ_NS = 3, 40_000    # đọc thử từng này hàng; một hàng đọc lâu hơn từng này ns thì coi là nằm trên đĩa
 _prefetcher = None
 MAX_K = 1000                                   # k lớn hơn bị cắt về mức này
 COARSE_MAX = 100_000                           # số ứng viên tối đa khi tìm qua chỉ mục 1 bit
@@ -200,11 +201,30 @@ def covers(ask, seg):
     return ask.probed is None or seg.part is None or seg.part in ask.probed
 
 
+def _read_ns(path, dim, row):
+    """Đọc một hàng vector, trả về số ns đã tốn (hàng nằm trong bộ nhớ đệm: vài µs; phải xuống SSD: hàng chục µs trở lên)."""
+    size = 4 * dim
+    buf = bytearray(size)
+    with open(path, "rb", buffering=0) as f:
+        f.seek(int(row) * size)
+        t = time.perf_counter_ns()
+        f.readinto(buf)
+        return time.perf_counter_ns() - t
+
+
+def _resident(wanted):
+    """Các hàng cần đã nằm trong bộ nhớ đệm hệ điều hành? Đọc thử vài hàng rải đều; chỉ cần một hàng chậm là coi như chưa.
+
+    Khi đã nằm sẵn thì đẩy việc cho 16 luồng chỉ tốn thêm (giành GIL, ~1 ms mỗi câu) mà không làm ấm thêm gì."""
+    probes = [(path, dim, rows[len(rows) // 2]) for path, dim, rows in wanted if len(rows)][:PREFETCH_PROBES]
+    return all(_read_ns(*probe) < COLD_READ_NS for probe in probes)
+
+
 def prefetch_rows(wanted):
     """wanted: [(đường dẫn tệp, dim, các hàng)]. Chỉ làm ấm bộ nhớ đệm: không đổi byte nào, nên điểm chấm lại giống hệt."""
     global _prefetcher
     n = sum(len(r) for _, _, r in wanted)
-    if n < PREFETCH_ROWS:
+    if n < PREFETCH_ROWS or _resident(wanted):
         return
     if _prefetcher is None:
         _prefetcher = ThreadPoolExecutor(PREFETCH_THREADS, "synvec-prefetch")

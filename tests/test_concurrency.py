@@ -5,6 +5,9 @@ import unittest
 
 import numpy as np
 
+from unittest import mock
+
+from synvec import collection as C
 from synvec import kernels as K
 from synvec.batching import Combiner, Job
 
@@ -100,6 +103,39 @@ class TestQueryBits(unittest.TestCase):
                 got = K.query_bits(q)
                 self.assertEqual(got.dtype, want.dtype)
                 np.testing.assert_array_equal(got, want)
+
+
+class TestPrefetchOnlyWhenCold(unittest.TestCase):
+    """Đọc trước bằng nhiều luồng chỉ khi hàng cần nằm dưới đĩa; đã nằm trong bộ nhớ đệm thì bỏ qua (đỡ giành GIL)."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = f"{self.dir.name}/v.f32"
+        np.arange(64 * 8, dtype=np.float32).tofile(self.path)
+        self.wanted = [(self.path, 8, np.arange(0, 64, 2))]
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_resident_rows_skip_the_pool(self):
+        with mock.patch.object(C, "_read_rows") as pool:
+            C.prefetch_rows(self.wanted)
+        pool.assert_not_called()
+
+    def test_cold_rows_use_the_pool(self):
+        with mock.patch.object(C, "_read_ns", return_value=10 * C.COLD_READ_NS), \
+                mock.patch.object(C, "_read_rows") as pool:
+            C.prefetch_rows(self.wanted)
+        self.assertGreater(pool.call_count, 0)
+
+    def test_one_slow_probe_is_enough(self):
+        speeds = iter([1, 1, 10 * C.COLD_READ_NS])
+        wanted = self.wanted * 3
+        with mock.patch.object(C, "_read_ns", side_effect=lambda *a: next(speeds)), \
+                mock.patch.object(C, "_read_rows") as pool:
+            C.prefetch_rows(wanted)
+        self.assertGreater(pool.call_count, 0)
 
 
 if __name__ == "__main__":
