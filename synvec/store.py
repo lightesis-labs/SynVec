@@ -5,6 +5,10 @@ Xoá = bia mộ (deleted=1, vec rỗng) để bản sao ở máy khác cũng th�
   - khôi phục: ảnh chụp ở seq S + mọi hàng có seq > S;
   - chép sang máy khác: máy theo hỏi "các thay đổi sau seq S";
   - sao lưu: SQLite online backup.
+Tìm từ khoá: bảng ảo FTS5 `fts` (rowid = id) giữ chỉ mục chữ của mọi văn bản còn sống, cập nhật trong CÙNG giao dịch
+với bảng rows nên không bao giờ lệch. Bảng này chỉ là chỉ mục: mất hay thiếu thì dựng lại từ rows khi mở (tệp cũ
+chưa có cũng được dựng ở lần mở đầu). Bộ tách từ unicode61 bỏ dấu và hoa/thường theo Unicode, không phụ thuộc ngôn
+ngữ; nó không tách được chữ viết không có dấu cách (Hán, Nhật, Thái) và không gộp đ với d.
 """
 import json
 import sqlite3
@@ -19,6 +23,18 @@ CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, seq INTEGER NOT NULL UNI
 """
 
 
+FTS_TOKENIZER = "unicode61 remove_diacritics 2"
+
+
+def fts_query(terms, mode):
+    """Câu MATCH an toàn từ các từ khoá thô: mỗi từ là một chuỗi trong ngoặc kép (toán tử AND/OR/NOT, dấu *, ngoặc
+    người dùng gõ chỉ là chữ). mode "any": một từ khớp là đủ (xếp theo BM25); "all": phải khớp mọi từ."""
+    if mode not in ("any", "all"):
+        raise ValueError("mode phải là any hoặc all")
+    quoted = ['"' + t.replace('"', '""') + '"' for t in terms]
+    return (" OR " if mode == "any" else " AND ").join(quoted)
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -31,10 +47,50 @@ class Store:
             self.db.executescript(SCHEMA)
             if "txt" not in [c[1] for c in self.db.execute("PRAGMA table_info(rows)")]:     # tệp tạo trước khi có văn bản
                 self.db.execute("ALTER TABLE rows ADD COLUMN txt TEXT")
+            self.has_fts = self._open_fts()
             self.seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM rows").fetchone()[0]
         except BaseException:
             self.db.close()
             raise
+
+    def _open_fts(self):
+        """Mở (hoặc dựng) chỉ mục từ khoá; False nếu bản SQLite này không có FTS5 (khi đó chỉ tìm từ khoá bị tắt)."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'fts'").fetchone():
+            return True
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute(f"CREATE VIRTUAL TABLE fts USING fts5(txt, tokenize='{FTS_TOKENIZER}')")
+            self.db.execute("INSERT INTO fts(rowid, txt) SELECT id, txt FROM rows WHERE deleted = 0 AND txt IS NOT NULL")
+            self.db.execute("COMMIT")
+        except sqlite3.OperationalError as e:
+            self.db.execute("ROLLBACK")
+            if "no such module" in str(e).lower():
+                return False
+            raise
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return True
+
+    def _index_text(self, rid, txt):
+        """Đặt văn bản của id vào chỉ mục từ khoá (None: bỏ khỏi chỉ mục). Gọi trong giao dịch ghi."""
+        if self.has_fts:
+            self.db.execute("DELETE FROM fts WHERE rowid = ?", (int(rid),))
+            if txt is not None:
+                self.db.execute("INSERT INTO fts(rowid, txt) VALUES (?, ?)", (int(rid), txt))
+
+    def keyword_ids(self, terms, mode, limit):
+        """[(id, điểm BM25 càng lớn càng khớp)] của tối đa `limit` văn bản còn sống khớp các từ khoá, xếp (điểm giảm,
+        id tăng). Không có từ nào tách được thành chữ thì danh sách rỗng."""
+        if not self.has_fts:
+            raise RuntimeError("bản SQLite này không có FTS5")
+        with self.reader_lock:
+            if self.reader is None:
+                self.reader = self.read_conn()
+            rows = self.reader.execute(
+                "SELECT rowid, -bm25(fts) AS s FROM fts WHERE fts MATCH ? ORDER BY s DESC, rowid LIMIT ?",
+                (fts_query(terms, mode), int(limit))).fetchall()
+        return rows
 
     def read_conn(self):
         return sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
@@ -65,6 +121,7 @@ class Store:
                     self.db.execute("INSERT OR REPLACE INTO rows VALUES (?, ?, 0, ?, ?, ?)",
                                     (int(rid), seq, np.ascontiguousarray(vec, "<f4").tobytes(),
                                      np.ascontiguousarray(cols, "<i4").tobytes(), txt))
+                    self._index_text(rid, txt)
                     seqs.append(seq)
                 for rid in deletes:
                     hit = self.db.execute("SELECT 1 FROM rows WHERE id = ? AND deleted = 0", (int(rid),)).fetchone()
@@ -72,6 +129,7 @@ class Store:
                         seq += 1
                         self.db.execute("UPDATE rows SET seq = ?, deleted = 1, vec = NULL, cols = NULL, txt = NULL WHERE id = ?",
                                         (seq, int(rid)))
+                        self._index_text(rid, None)
                         gone.append((int(rid), seq))
                 self.db.execute("COMMIT")
             except BaseException:
@@ -94,6 +152,7 @@ class Store:
                                      None if deleted else np.ascontiguousarray(vec, "<f4").tobytes(),
                                      None if deleted else np.ascontiguousarray(cols, "<i4").tobytes(),
                                      None if deleted else txt))
+                    self._index_text(rid, None if deleted else txt)
                     self.seq = max(self.seq, int(seq))
                 self.db.execute("COMMIT")
             except BaseException:

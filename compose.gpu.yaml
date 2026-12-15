@@ -1,0 +1,6 @@
+# Cho máy chủ SynVec dùng card NVIDIA:  docker compose -f compose.yaml -f compose.gpu.yaml up -d
+services:
+  synvec:
+    gpus: all
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility

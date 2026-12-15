@@ -2,6 +2,7 @@
 sao lưu qua mạng, và bản sao ở "máy khác" (một máy chủ thứ hai chạy CPU) bắt kịp và trả kết quả giống hệt."""
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -111,6 +112,17 @@ class TestServer(unittest.TestCase):
         a.drop("roles")
         self.assertNotIn("roles", a.list())
         self.assertIn("roles", b.list())
+
+    def test_body_far_over_the_limit_still_gets_413(self):
+        """Bên gửi đẩy hết thân gấp 10 lần giới hạn rồi mới đọc trả lời (như http.client): phải nhận được 413."""
+        size = 40 << 20
+        with socket.create_connection(self.leader.httpd.server_address[:2], timeout=20) as sock:
+            sock.sendall(b"POST /v1/collections HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer a_admin\r\n"
+                         b"Content-Length: %d\r\n\r\n" % size)
+            for _ in range(size >> 20):
+                sock.sendall(bytes(1 << 20))
+            reply = sock.recv(4096)
+        self.assertEqual(reply.split(b"\r\n")[0].split()[1], b"413", reply)
 
     def test_http_search_matches_direct_and_backup(self):
         a = self.c["a_admin"]

@@ -106,9 +106,10 @@ class Client:
     def health(self):
         return self.call("GET", "/v1/health")
 
-    def create(self, name, dim=None, columns=(), normalize=False, scale=None, segment_rows=None):
+    def create(self, name, dim=None, columns=(), normalize=False, scale=None, segment_rows=None, partition_by=None):
         return self.call("POST", "/v1/collections", dict(name=name, dim=dim, columns=list(columns),
-                                                         normalize=normalize, scale=scale, segment_rows=segment_rows))
+                                                         normalize=normalize, scale=scale, segment_rows=segment_rows,
+                                                         partition_by=partition_by))
 
     def list(self):
         return self.call("GET", "/v1/collections")["collections"]
@@ -136,7 +137,7 @@ class Client:
 
     def search(self, name, vector=None, k=10, filter=None, refine=True, text=None, **options):
         """Gửi vector, text, hoặc cả hai (tìm theo vector, xếp hạng lại theo text). options: rerank, candidates,
-        with_text."""
+        with_text, và hai cách tìm gần đúng coarse (qua chỉ mục 1 bit), probe (chỉ quét vài cụm)."""
         body = dict(options, k=k, filter=filter, refine=refine)
         if vector is not None:
             body["vector_b64"] = b64(np.asarray(vector, np.float32)[None])
@@ -152,11 +153,23 @@ class Client:
             body["texts"] = list(texts)
         return self.call("POST", self._col(name, "search"), body)["results"]
 
+    def keyword_search(self, name, query, k=10, filter=None, mode="any", vector=None, **options):
+        """Tìm từ khoá trong văn bản đi kèm (mode "any": khớp một từ là đủ; "all": khớp mọi từ). Gửi thêm `vector`
+        thì tìm lai (trộn thứ hạng); options: with_text, vector_weight, keyword_weight, hybrid, refine."""
+        body = dict(options, query=query, k=k, filter=filter, mode=mode)
+        if vector is not None:
+            body["vector_b64"] = b64(np.asarray(vector, np.float32)[None])
+        return self.call("POST", self._col(name, "keywords"), body)["hits"]
+
     def snapshot(self, name):
         return self.call("POST", self._col(name, "snapshot"), {})
 
     def compact(self, name):
         return self.call("POST", self._col(name, "compact"), {})
+
+    def cluster(self, name, clusters=None, groups=None):
+        """Gom cụm để tìm với probe (quyền admin). clusters None: tự chọn theo số hàng; 0: bỏ gom cụm."""
+        return self.call("POST", self._col(name, "cluster"), dict(clusters=clusters, groups=groups))
 
     def backup(self, name, label=None):
         return self.call("POST", self._col(name, "backup"), dict(label=label))

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synvec"
+version = "0.1.0"
+description = "Durable vector database: SQLite storage, exact-filter search on an NVIDIA GPU or the CPU with identical results"
+readme = "README.md"
+license = "LicenseRef-FSL-1.1-MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+# SynBit is not on PyPI yet, so it is named by its repository; installing it builds its Rust core (needs cargo).
+dependencies = ["numpy>=2", "synbit @ git+https://github.com/lightesis-labs/SynBit.git"]
+
+[project.optional-dependencies]
+text = ["torch", "transformers"]   # search by text with local models (CSDL.md section 9)
+
+[project.scripts]
+synvec = "synvec.__main__:main"
+
+[tool.setuptools]
+packages = ["synvec", "synvec.native"]
+
+[tool.setuptools.package-data]
+"synvec.native" = ["scan.rs"]

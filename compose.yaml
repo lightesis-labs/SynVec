@@ -1,0 +1,14 @@
+# docker compose up -d      máy chủ SynVec, chạy CPU; thêm card NVIDIA xem compose.gpu.yaml
+services:
+  synvec:
+    build: .
+    image: synvec:local
+    init: true
+    restart: unless-stopped
+    ports:
+      # Chỉ máy này gọi được; đặt SYNVEC_BIND=0.0.0.0 để mở ra mạng (nhớ đặt sau cổng HTTPS).
+      - "${SYNVEC_BIND:-127.0.0.1}:${SYNVEC_PORT:-7700}:7700"
+    volumes:
+      - data:/data
+volumes:
+  data:

@@ -1,0 +1,45 @@
+{
+ "note": "python bench_dims.py; dữ liệu giả (cụm Gauss chuẩn hoá, hạt giống 2026); RTX 4070 12 GB dùng chung; recall tham khảo",
+ "runs": [
+  {
+   "dim": 1536,
+   "rows": 1000000,
+   "gpu": "NVIDIA GeForce RTX 4070",
+   "load_rows_per_s": 7636,
+   "search_p50_ms": 7.04,
+   "batch8_p50_ms": 10.45,
+   "batch8_per_query_ms": 1.31,
+   "recall_at_k": 1.0,
+   "codes_on_card": [
+    true,
+    true
+   ],
+   "float_vectors_on_card": [
+    true,
+    true
+   ],
+   "codes_gb": 1.43
+  },
+  {
+   "dim": 3072,
+   "rows": 1000000,
+   "gpu": "NVIDIA GeForce RTX 4070",
+   "load_rows_per_s": 4298,
+   "search_p50_ms": 31.98,
+   "batch8_p50_ms": 43.91,
+   "batch8_per_query_ms": 5.49,
+   "recall_at_k": 1.0,
+   "codes_on_card": [
+    true,
+    true,
+    true
+   ],
+   "float_vectors_on_card": [
+    true,
+    false,
+    false
+   ],
+   "codes_gb": 2.86
+  }
+ ]
+}

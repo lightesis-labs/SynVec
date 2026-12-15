@@ -8,6 +8,7 @@ SynVec chạy trên lõi tính của [SynBit](https://github.com/lightesis-labs/
 |---|---|---|
 | x86-64, Windows, NVIDIA RTX 4070 | card | Máy phát triển; mọi số đo trong `results_*.json` lấy ở đây |
 | x86-64, không dùng card | CPU (`SYNVEC_TEST_GPU=none`) | Kết quả giống hệt đường card; chậm hơn |
+| x86-64, Linux trong container (Docker Desktop trên Windows), RTX 4070 hoặc không card | card, CPU | 78 kiểm thử đạt; `docker compose` và `pip install` chạy được. **Chưa thử** trên máy Linux thật |
 | ARM, Jetson, card AMD/Intel, macOS | | **Chưa thử.** Chưa nói được là chạy được |
 
 Phần tìm theo văn bản (nhúng và xếp hạng lại bằng mô hình) cần thêm PyTorch và mô hình tải sẵn; mức hỗ trợ của nó đi theo PyTorch trên máy đó, chưa được kiểm chứng riêng ngoài máy phát triển. Chưa đo bộ nhớ thấp, điện năng hay thời gian khởi động trên máy nhỏ.

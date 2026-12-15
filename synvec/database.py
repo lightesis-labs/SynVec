@@ -32,6 +32,8 @@ NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 DEVICE_NAMES = {"con", "prn", "aux", "nul"} | {f"{d}{i}" for d in ("com", "lpt") for i in range(1, 10)}
 LEFTOVERS = ("data.new", "data.dropped")        # dấu của một thư mục đang tạo dở hoặc xoá dở
 MAX_SEGMENT_ROWS = 1 << 24
+REBALANCE_RATIO, REBALANCE_MIN = 2.0, 4.0     # đoạn ngoài card phải nóng gấp 2 lần đoạn trong card (+4) mới đáng đổi chỗ
+SEGMENT_CODE_BYTES = 1 << 30        # mã 8 bit của một đoạn mặc định không quá mức này: vector càng dài đoạn càng ít hàng
 
 
 def check_name(kind, name, path=True):
@@ -51,9 +53,9 @@ def check_segment_rows(n):
 
 class Database:
     def __init__(self, root, gpu=0, gpu_budget_bytes=None, segment_rows=1 << 20, snapshot_every_s=60.0,
-                 compact_ratio=0.3, keep_warm_ms=0, max_batch=K.WIDTHS[-1]):
-        """max_batch: số câu hỏi đến cùng lúc được gộp vào một lượt quét (1 = xử lý từng câu). Mỗi đoạn nằm trên
-        card giữ sẵn 4 byte điểm cho mỗi hàng và mỗi câu trong lượt."""
+                 compact_ratio=0.3, keep_warm_ms=0, max_batch=K.DEFAULT_BATCH):
+        """max_batch: số câu hỏi đến cùng lúc được gộp vào một lượt quét (1 = xử lý từng câu, tối đa 16). Mỗi đoạn nằm
+        trên card giữ sẵn 4 byte điểm cho mỗi hàng và mỗi câu trong lượt (lượt được làm tròn lên 1, 2, 4, 8, 16)."""
         if not is_int(max_batch) or not 1 <= max_batch <= K.WIDTHS[-1]:
             raise BadRequest(f"max_batch phải là số nguyên từ 1 đến {K.WIDTHS[-1]}")
         self.max_batch = int(max_batch)
@@ -77,6 +79,7 @@ class Database:
         self.ctx = C.c_void_p()
         self.gpu_used = 0
         self.stage = None                       # (d_codes, d_cols) vùng tạm cho đoạn chép lên theo câu hỏi
+        self.with_vectors = []                  # các đoạn đang giữ cả vector float32 trên card
         if gpu is not None:
             from synbit.cuda import Gpu
             self.gpu = Gpu(int(gpu))
@@ -178,8 +181,10 @@ class Database:
         return col
 
     def create(self, tenant, name, dim, columns=(), normalize=False, scale=None, segment_rows=None, replica_of=None,
-               lineage=None):
-        """lineage: mã nhận dạng dòng dữ liệu; bản sao giữ mã của nguồn để phát hiện nguồn bị tạo lại/khôi phục."""
+               lineage=None, partition_by=None):
+        """lineage: mã nhận dạng dòng dữ liệu; bản sao giữ mã của nguồn để phát hiện nguồn bị tạo lại/khôi phục.
+        partition_by: tên một cột; các hàng cùng giá trị cột đó nằm chung đoạn để câu hỏi có lọc theo cột bỏ qua cả đoạn
+        (kết quả không đổi, chỉ nhanh hơn). Không đổi được sau khi tạo."""
         check_name("dự án", tenant)
         check_name("bộ sưu tập", name)
         if not isinstance(columns, (list, tuple)):
@@ -189,13 +194,19 @@ class Database:
             check_name("cột", c, path=False)
         if len(set(cols)) != len(cols) or len(cols) > 60:
             raise BadRequest("tên cột trùng hoặc quá 60 cột")
-        if not is_int(dim) or not 1 <= dim <= 1024:
-            raise BadRequest("dim phải từ 1 đến 1024")
+        if partition_by is not None and partition_by not in cols:
+            raise BadRequest("partition_by phải là tên một cột trong columns")
+        if not is_int(dim) or not 1 <= dim <= K.MAX_DIM:
+            raise BadRequest(f"dim phải từ 1 đến {K.MAX_DIM}")
         if not isinstance(normalize, (bool, np.bool_)):
             raise BadRequest("normalize phải là true hoặc false")
+        if segment_rows is None:
+            segment_rows = max(1, min(self.segment_rows, SEGMENT_CODE_BYTES // (4 * -(-int(dim) // 4))))
         meta = dict(dim=int(dim), columns=cols, normalize=bool(normalize), scale=check_scale(scale),
-                    segment_rows=self.segment_rows if segment_rows is None else check_segment_rows(segment_rows),
+                    segment_rows=check_segment_rows(segment_rows),
                     replica_of=replica_of, lineage=lineage or secrets.token_hex(8), created=time.time())
+        if partition_by is not None:
+            meta["partition_by"] = partition_by
 
         def build(path):
             store = Store(path)
@@ -279,41 +290,178 @@ class Database:
     def _bind(self):
         self.gpu._ck(self.gpu.cu.cuCtxSetCurrent(self.ctx))
 
+    def _score_bytes(self, seg):
+        return 4 * K.width_for(self.max_batch) * seg.cap
+
+    def _upload_index(self, seg, codes):
+        """(mã, cột lọc, vùng điểm) trên card. Lỗi card thì nhả phần đã cấp rồi ném lại. Gọi dưới khoá card."""
+        bufs = []
+        try:
+            for host in (codes, seg.cols):
+                bufs.append(self.gpu.alloc(host.nbytes))
+                bufs[-1].upload(host)
+            bufs.append(self.gpu.alloc(self._score_bytes(seg)))
+        except BaseException:
+            for buf in bufs:
+                buf.free()
+            raise
+        return bufs
+
     def place(self, seg):
         """Đưa đoạn lên card nếu còn hạn mức; không thì đoạn sẽ được chép lên theo từng câu hỏi."""
         if self.gpu is None or seg.d_codes is not None:
             return
-        scores = 4 * K.width_for(self.max_batch) * seg.cap
-        need = seg.codes.nbytes + seg.cols.nbytes + scores
+        need = seg.codes.nbytes + seg.cols.nbytes + self._score_bytes(seg)
         from synbit.cuda import CudaError
         with self.gpu_lock:
+            while self.gpu_used + need > self.budget and self._drop_vectors():
+                pass
             if self.gpu_used + need > self.budget:
                 return
             self._bind()
-            bufs = []
-            try:
-                for host in (seg.codes, seg.cols):
-                    bufs.append(self.gpu.alloc(host.nbytes))
-                    bufs[-1].upload(host)
-                bufs.append(self.gpu.alloc(scores))
-            except CudaError as e:          # card hết chỗ thật (dù còn hạn mức): đoạn này chạy kiểu chép tạm
-                for buf in bufs:
-                    buf.free()
-                K.log("card không nhận thêm đoạn, sẽ chép lên theo từng câu hỏi:", e)
-                return
+            while True:
+                try:
+                    bufs = self._upload_index(seg, seg.codes)
+                    break
+                except CudaError as e:      # card hết chỗ thật (dù còn hạn mức): bỏ bớt vector, không được thì chép tạm
+                    if not self._drop_vectors():
+                        K.log("card không nhận thêm đoạn, sẽ chép lên theo từng câu hỏi:", e)
+                        return
             seg.d_codes, seg.d_cols, seg.d_scores = bufs
             seg.placed_bytes = need
             self.gpu_used += seg.placed_bytes
+            self._place_vectors(seg)
+
+    def place_bits(self, col, seg):
+        """Đưa chỉ mục 1 bit của đoạn lên card (ở lần tìm nén đầu tiên). Thiếu chỗ thì bỏ vector float32, rồi bỏ chỉ
+        mục 8 bit của các đoạn nguội (gần đây không có câu chính xác nào quét tới); vẫn không đủ thì đoạn này được
+        chép tạm theo từng câu. Gọi dưới col.lock."""
+        if self.gpu is None or seg.d_bits is not None:
+            return
+        need = seg.bits.nbytes + seg.cols.nbytes + self._score_bytes(seg)
+        from synbit.cuda import CudaError
+        with self.gpu_lock:
+            cold = sorted((s for s in col.segments if s.d_codes is not None and s.heat < REBALANCE_MIN),
+                          key=lambda s: s.heat)
+            vectors = sum(4 * s.cap * s.dim for s in self.with_vectors)
+            if self.gpu_used + need - self.budget > vectors + sum(s.placed_bytes for s in cold):
+                return
+            self._bind()
+            while self.gpu_used + need > self.budget and self._drop_vectors():
+                pass
+            while self.gpu_used + need > self.budget:
+                self._unplace_codes(cold.pop(0))
+            try:
+                bufs = self._upload_index(seg, seg.bits)
+            except CudaError as e:
+                K.log("card không nhận chỉ mục 1 bit của đoạn, sẽ chép lên theo từng câu hỏi:", e)
+                return
+            seg.d_bits, seg.d_bcols, seg.d_bscores = bufs
+            seg.bit_bytes = need
+            self.gpu_used += need
+
+    def rebalance(self, col):
+        """Đoạn của col hay được quét mà đang nằm ngoài card (phải chép tạm mỗi câu) đổi chỗ với các đoạn nguội đang
+        nằm trong card. Chỉ đổi chỗ ở mức tốc độ; kết quả không đổi. Mỗi lần nhiều nhất một đoạn nóng. Gọi dưới
+        col.lock. Trả về số đoạn được đưa lên card."""
+        if self.gpu is None:
+            return 0
+        outside = [s for s in col.segments if s.used and s.d_codes is None]
+        if not outside:
+            return 0
+        hot = max(outside, key=lambda s: s.heat)
+        need = hot.codes.nbytes + hot.cols.nbytes + self._score_bytes(hot)
+        free = self.budget - self.gpu_used
+        victims = []
+        for seg in sorted((s for s in col.segments if s.d_codes is not None), key=lambda s: s.heat):
+            if free >= need:
+                break
+            if hot.heat < REBALANCE_RATIO * seg.heat + REBALANCE_MIN:     # chưa đáng đổi: tránh đổi qua đổi lại
+                return 0
+            victims.append(seg)
+            free += seg.placed_bytes + (4 * seg.cap * seg.dim if seg.d_vec is not None else 0)
+        bitmaps = []                        # đoạn chính xác đang nóng được ưu tiên hơn chỉ mục 1 bit
+        for seg in col.segments:
+            if free >= need or hot.heat < REBALANCE_MIN:
+                break
+            if seg.d_bits is not None:
+                bitmaps.append(seg)
+                free += seg.bit_bytes
+        if free < need or (not victims and hot.heat < REBALANCE_MIN):
+            return 0
+        for seg in victims:
+            self.unplace_codes(seg)
+        for seg in bitmaps:
+            self.unplace_bits(seg)
+        self.place(hot)
+        return int(hot.d_codes is not None)
+
+    def _place_vectors(self, seg):
+        """Sau chỉ mục, nếu còn hạn mức thì giữ luôn vector float32 trên card để chấm lại không phải đọc RAM. Gọi
+        dưới khoá card."""
+        from synbit.cuda import CudaError
+        count = seg.cap * seg.dim
+        if count >= 2 ** 31 or self.gpu_used + 4 * count > self.budget:    # nhân đánh chỉ số bằng int32
+            return
+        buf = None
+        try:
+            buf = self.gpu.alloc(4 * count)
+            if seg.used:
+                buf.upload(seg.vec[:seg.used])
+        except CudaError as e:
+            if buf is not None:
+                buf.free()
+            K.log("card không nhận thêm vector, chấm lại trên CPU:", e)
+            return
+        seg.d_vec = buf
+        self.gpu_used += 4 * count
+        self.with_vectors.append(seg)
+
+    def _drop_vectors(self):
+        """Nhường chỗ cho chỉ mục: bỏ vector của một đoạn khỏi card. False khi không còn gì để bỏ. Gọi dưới khoá
+        card."""
+        if not self.with_vectors:
+            return False
+        self._bind()
+        self._free_vectors(self.with_vectors[-1])
+        return True
+
+    def _free_vectors(self, seg):
+        if seg.d_vec is not None:
+            seg.d_vec.free()
+            seg.d_vec = None
+            self.gpu_used -= 4 * seg.cap * seg.dim
+            self.with_vectors.remove(seg)
 
     def unplace(self, seg):
+        """Bỏ mọi thứ của đoạn khỏi card."""
+        self.unplace_codes(seg)
+        self.unplace_bits(seg)
+
+    def unplace_codes(self, seg):
         if seg.d_codes is None:
             return
         with self.gpu_lock:
             self._bind()
-            for buf in (seg.d_codes, seg.d_cols, seg.d_scores):
+            self._unplace_codes(seg)
+
+    def _unplace_codes(self, seg):
+        """Gọi dưới khoá card."""
+        self._free_vectors(seg)
+        for buf in (seg.d_codes, seg.d_cols, seg.d_scores):
+            buf.free()
+        seg.d_codes = seg.d_cols = seg.d_scores = None
+        self.gpu_used -= seg.placed_bytes
+
+    def unplace_bits(self, seg):
+        if seg.d_bits is None:
+            return
+        with self.gpu_lock:
+            self._bind()
+            for buf in (seg.d_bits, seg.d_bcols, seg.d_bscores):
                 buf.free()
-            seg.d_codes = seg.d_cols = seg.d_scores = None
-            self.gpu_used -= seg.placed_bytes
+            seg.d_bits = seg.d_bcols = seg.d_bscores = None
+            self.gpu_used -= seg.bit_bytes
 
     def sync_gpu(self, col, fresh, dead_by_seg):
         """Chép các hàng mới và cờ chết của các đoạn đang nằm trên card."""
@@ -321,17 +469,86 @@ class Database:
             return
         with self.gpu_lock:
             self._bind()
+            kern = self.kern
+            kern.begin()                        # xếp mọi lệnh chép rồi chờ card một lần
             for si, first, count in fresh:
                 seg = col.segments[si]
-                if seg.d_codes is None:
-                    continue
-                self.kern.upload_at(seg.d_codes, seg.cap, first, seg.codes[:, first:first + count])
-                self.kern.upload_at(seg.d_cols, seg.cap, first, seg.cols[:, first:first + count].view(np.uint32))
+                cols = seg.cols[:, first:first + count].view(np.uint32)
+                if seg.d_codes is not None:
+                    kern.upload_at(seg.d_codes, seg.cap, first, seg.codes[:, first:first + count], wait=False)
+                    kern.upload_at(seg.d_cols, seg.cap, first, cols, wait=False)
+                    if seg.d_vec is not None:       # một "cột" dài cap * dim: hàng nối hàng
+                        block = np.ascontiguousarray(seg.vec[first:first + count]).view(np.uint32).reshape(1, -1)
+                        kern.upload_at(seg.d_vec, seg.cap * seg.dim, first * seg.dim, block, wait=False)
+                if seg.d_bits is not None:
+                    kern.upload_at(seg.d_bits, seg.cap, first, seg.bits[:, first:first + count], wait=False)
+                    kern.upload_at(seg.d_bcols, seg.cap, first, cols, wait=False)
             for si, at in dead_by_seg.items():
                 seg = col.segments[si]
-                if seg.d_codes is None:
-                    continue
-                self.kern.scatter_i32(seg.d_cols, seg.cols.size, np.array(at, np.int32), np.zeros(len(at), np.int32))
+                for d_cols in (seg.d_cols, seg.d_bcols):
+                    if d_cols is not None:
+                        kern.scatter_i32(d_cols, seg.cols.size, np.array(at, np.int32),
+                                         np.zeros(len(at), np.int32), wait=False)
+            kern.finish()
+
+    def card_candidates(self, segments, batch):
+        """Đường tìm chính trên card: mỗi đoạn chấm + lọc, chọn ứng viên cho c tối đa của từng câu (và chấm lại
+        float64 khi mọi đoạn có vector trên card) chỉ bằng cách xếp lệnh; các đoạn nằm sẵn chờ card một lần chung.
+        Trả về, cho mỗi đoạn, [(vị trí, điểm 8 bit, điểm float64 | None) cho mỗi câu]; None nếu phải đi đường dự phòng
+        (hoà quá nhiều)."""
+        m, kern = len(batch), self.kern
+        bits, qcodes = self._queries(batch)
+        bounds = [a.bounds for a in batch]
+        wants = np.array([a.c_max for a in batch], np.int32)
+        expect = int(wants.max()) + 64
+        with self.gpu_lock:
+            self._bind()
+            # xét trong khoá card: bộ sưu tập khác có thể vừa bỏ vector của đoạn này để lấy chỗ
+            exact = all(s.d_vec is not None for s in segments)
+            q64 = np.stack([a.q64 for a in batch]) if exact else None
+            kern.begin()
+            out, queued = [None] * len(segments), []       # queued: đoạn đã xếp lệnh, ô k giữ kết quả của queued[k]
+
+            def collect():
+                if queued:
+                    kern.finish()
+                for slot, i in enumerate(queued):
+                    out[i] = kern.fetch(slot, m, expect, exact)
+                queued.clear()
+
+            for i, seg in enumerate(segments):
+                if len(queued) == K.SLOTS:
+                    collect()
+                slot = len(queued)
+                host, d_codes, d_cols, d_scores = self._index(seg, bits)
+                if d_codes is None:              # vùng chép tạm dùng chung: phải lấy kết quả trước đoạn sau
+                    d_codes, d_cols = self._staging(host, seg.cols)
+                    scan = kern.scores(d_codes, d_cols, seg.cap, seg.used, qcodes, bounds, wait=False, bits=bits)
+                    # vector của đoạn vẫn có thể đang trên card (chỉ mục 1 bit thì chép tạm): chấm lại như đoạn khác
+                    kern.queue(slot, scan, wants, seg.d_vec if exact else None, seg.dim, q64)
+                    kern.finish()
+                    out[i] = kern.fetch(slot, m, expect, exact)
+                else:
+                    scan = kern.scores(d_codes, d_cols, seg.cap, seg.used, qcodes, bounds, d_scores, wait=False,
+                                       bits=bits)
+                    kern.queue(slot, scan, wants, seg.d_vec if exact else None, seg.dim, q64)
+                    queued.append(i)
+            collect()
+        return None if any(o is None for o in out) else out
+
+    @staticmethod
+    def _queries(batch):
+        """(dùng chỉ mục 1 bit?, mã các câu) cho một lượt; một lượt chỉ gồm một loại."""
+        if batch[0].bits is None:
+            return False, np.stack([a.qcode for a in batch])
+        return True, np.stack([a.bits for a in batch])
+
+    @staticmethod
+    def _index(seg, bits):
+        """(mảng trên máy, mã trên card, cột trên card, vùng điểm trên card) của chỉ mục 1 bit hoặc 8 bit."""
+        if bits:
+            return seg.bits, seg.d_bits, seg.d_bcols, seg.d_bscores
+        return seg.codes, seg.d_codes, seg.d_cols, seg.d_scores
 
     def segment_candidates(self, seg, batch, todo, memo):
         """Với mỗi câu batch[i], i trong todo: (vị trí, điểm int8) các hàng có điểm >= điểm thứ c của câu đó trong
@@ -339,10 +556,12 @@ class Database:
         chấm để lần nới c sau không chấm lại (CPU: mảng điểm; trên card: nằm ở d_scores của đoạn; đoạn chép tạm
         thì chấm lại các câu còn phải nới)."""
         used = seg.used
+        bits, qcodes = self._queries(batch)
         if self.gpu is None:
             scores = memo.get(id(seg))
             if scores is None:
-                scores = memo[id(seg)] = K.cpu_scores(seg.codes, used, np.stack([a.qcode for a in batch]))
+                score = K.cpu_hamming if bits else K.cpu_scores
+                scores = memo[id(seg)] = score(seg.bits if bits else seg.codes, used, qcodes)
                 for row, ask in zip(scores, batch):
                     K.cpu_keep(row, seg.cols, used, ask.bounds)
             out = []
@@ -352,17 +571,17 @@ class Database:
             return out
         with self.gpu_lock:
             self._bind()
-            if seg.d_codes is None:
-                d_codes, d_cols = self._staging(seg)
-                scan = self.kern.scores(d_codes, d_cols, seg.cap, used, np.stack([batch[i].qcode for i in todo]),
-                                        [batch[i].bounds for i in todo])
+            host, d_codes, d_cols, d_scores = self._index(seg, bits)
+            if d_codes is None:
+                d_codes, d_cols = self._staging(host, seg.cols)
+                scan = self.kern.scores(d_codes, d_cols, seg.cap, used, qcodes[todo],
+                                        [batch[i].bounds for i in todo], bits=bits)
                 rows = range(len(todo))
             else:
                 scan = memo.get(id(seg))
                 if scan is None:
                     scan = memo[id(seg)] = self.kern.scores(
-                        seg.d_codes, seg.d_cols, seg.cap, used, np.stack([a.qcode for a in batch]),
-                        [a.bounds for a in batch], seg.d_scores)
+                        d_codes, d_cols, seg.cap, used, qcodes, [a.bounds for a in batch], d_scores, bits=bits)
                 rows = todo
             found = self.kern.candidates(scan, rows, [batch[i].c for i in todo])
         out = []
@@ -371,22 +590,22 @@ class Database:
             out.append((pos[keep], val[keep]))
         return out
 
-    def _staging(self, seg):
-        need = (seg.codes.nbytes, seg.cols.nbytes)
+    def _staging(self, codes, cols):
+        need = (codes.nbytes, cols.nbytes)
         if self.stage is None or self.stage[0].nbytes < need[0] or self.stage[1].nbytes < need[1]:
             old, self.stage = self.stage, None
             for buf in old or ():
                 buf.free()
-            codes = self.gpu.alloc(need[0])
+            first = self.gpu.alloc(need[0])
             try:
-                self.stage = (codes, self.gpu.alloc(need[1]))
+                self.stage = (first, self.gpu.alloc(need[1]))
             except BaseException:
-                codes.free()
+                first.free()
                 raise
         # chép cả đoạn trong một lần: đoạn lớn dần gấp đôi nên phần trống < một nửa; chép từng phần đã dùng
         # buộc gom lại thành mảng liền trên CPU (768 MB ở 1 triệu hàng) và chậm hơn nhiều
-        self.stage[0].upload(seg.codes)
-        self.stage[1].upload(seg.cols)
+        self.stage[0].upload(codes)
+        self.stage[1].upload(cols)
         return self.stage
 
     # ---------- việc nền ----------

@@ -1,0 +1,123 @@
+{
+ "note": "python bench_io.py; card dùng chung với tiến trình khác (57-76% tải), số tuyệt đối nhiễu; before = HEAD d19e681",
+ "before": {
+  "label": "before",
+  "rows": 1000000,
+  "gpu": "NVIDIA GeForce RTX 4070",
+  "one": {
+   "p50_ms": 8.063,
+   "mean_ms": 8.267,
+   "waits": 4.9375,
+   "uploads": 9.109375,
+   "downloads": 7.875,
+   "up_kb": 3.8,
+   "down_kb": 110.3,
+   "wait_ms": 5.334,
+   "copy_ms": 0.952,
+   "rerank_ms": 0.755
+  },
+  "one_filter": {
+   "p50_ms": 8.295,
+   "mean_ms": 8.568,
+   "waits": 5.203125,
+   "uploads": 10.34375,
+   "downloads": 8.40625,
+   "up_kb": 4.0,
+   "down_kb": 122.8,
+   "wait_ms": 5.398,
+   "copy_ms": 1.059,
+   "rerank_ms": 0.792
+  },
+  "batch8": {
+   "p50_ms": 23.768,
+   "mean_ms": 22.992,
+   "waits": 6.5,
+   "uploads": 16.0,
+   "downloads": 11.0,
+   "up_kb": 30.4,
+   "down_kb": 882.7,
+   "wait_ms": 12.253,
+   "copy_ms": 1.679,
+   "rerank_ms": 3.797
+  },
+  "hits_sha": "b7238e86a43fb79b",
+  "write1": {
+   "p50_ms": 2.774,
+   "mean_ms": 2.727,
+   "waits": 3.0,
+   "uploads": 9.0,
+   "downloads": 3.0,
+   "up_kb": 0.8,
+   "down_kb": 0.0,
+   "wait_ms": 0.793,
+   "copy_ms": 0.585
+  },
+  "write100": {
+   "p50_ms": 5.742,
+   "mean_ms": 7.581,
+   "waits": 3.0,
+   "uploads": 9.0,
+   "downloads": 3.0,
+   "up_kb": 76.6,
+   "down_kb": 0.0,
+   "wait_ms": 0.909,
+   "copy_ms": 0.64
+  }
+ },
+ "after": {
+  "label": "after",
+  "rows": 1000000,
+  "gpu": "NVIDIA GeForce RTX 4070",
+  "one": {
+   "p50_ms": 4.755,
+   "waits": 1.0,
+   "uploads": 4.0,
+   "downloads": 3.0,
+   "up_kb": 6.8,
+   "down_kb": 13.2,
+   "wait_ms": 4.118,
+   "copy_ms": 0.145
+  },
+  "one_filter": {
+   "p50_ms": 4.045,
+   "waits": 1.0,
+   "uploads": 4.0,
+   "downloads": 3.0,
+   "up_kb": 6.8,
+   "down_kb": 13.2,
+   "wait_ms": 3.386,
+   "copy_ms": 0.15
+  },
+  "batch8": {
+   "p50_ms": 6.776,
+   "waits": 1.0,
+   "uploads": 4.0,
+   "downloads": 3.0,
+   "up_kb": 54.2,
+   "down_kb": 105.8,
+   "wait_ms": 5.217,
+   "copy_ms": 0.205
+  },
+  "hits_sha": "b7238e86a43fb79b",
+  "write1": {
+   "p50_ms": 1.546,
+   "waits": 1.0,
+   "uploads": 13.0,
+   "downloads": 1.0,
+   "up_kb": 3.9,
+   "down_kb": 0.0,
+   "wait_ms": 0.342,
+   "copy_ms": 0.243
+  },
+  "write100": {
+   "p50_ms": 5.512,
+   "waits": 1.0,
+   "uploads": 13.0,
+   "downloads": 1.0,
+   "up_kb": 376.7,
+   "down_kb": 0.0,
+   "wait_ms": 0.578,
+   "copy_ms": 0.338
+  }
+ }
+}

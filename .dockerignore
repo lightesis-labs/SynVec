@@ -1,0 +1,8 @@
+# Image chỉ chép gói synvec.
+*
+!synvec
+**/__pycache__
+**/*.pyc
+**/*.dll
+**/*.so
+**/*.dylib

@@ -53,6 +53,22 @@ def wait_queued(col, n):
         time.sleep(0.001)
 
 
+def changed_after_scan(col, change):
+    """Chạy `change` đúng một lần ngay sau khi quét xong, trước khi người hỏi chốt kết quả. Trả về hàm cho biết số
+    câu đã chốt ngoài khoá."""
+    finish, done = col._finish, []
+
+    def late(ask, part, cols):
+        if not col.lock._is_owned():          # trong khoá thì người ghi thật không chen vào được
+            if not done:
+                change()
+            done.append(ask)
+        finish(ask, part, cols)
+
+    col._finish = late
+    return lambda: len(done)
+
+
 class TestBatching(Base):
     def one_by_one(self, col, ref, todo):
         """Đáp án khi hỏi lần lượt, đã đối chiếu với bản tham chiếu; lúc hỏi cùng lúc phải giống từng bit."""
@@ -72,8 +88,8 @@ class TestBatching(Base):
 
     def test_waiting_queries_share_one_scan(self):
         for mode, gpu, budget in MODES:
-            col, ref, queries = self.build(mode, gpu, budget)
-            for count in (2, 3, 5, 8):                  # đủ các cỡ nhân 2, 4, 8 (có chỗ đệm)
+            col, ref, queries = self.build(mode, gpu, budget, max_batch=16)
+            for count in (2, 3, 5, 8, 9, 16):           # đủ các cỡ nhân 2, 4, 8, 16 (có chỗ đệm)
                 with self.subTest(mode=mode, count=count):
                     todo = asks(queries, count)
                     want = self.one_by_one(col, ref, todo)
@@ -89,10 +105,11 @@ class TestBatching(Base):
                     self.assertEqual(after["searches"] - before["searches"], count)
 
     def test_many_queries_in_one_call(self):
-        for mode, gpu, budget in MODES:
-            with self.subTest(mode=mode):
-                col, ref, queries = self.build(mode, gpu, budget)
-                qs = np.concatenate((queries, queries[:8]))           # 20 câu: ba lượt (8 + 8 + 4)
+        for (mode, gpu, budget), size in ((m, s) for m in MODES for s in (8, 16)):
+            with self.subTest(mode=mode, size=size):
+                col, ref, queries = self.build(mode, gpu, budget, **({} if size == 8 else {"max_batch": size}))
+                self.assertEqual(col.db.max_batch, size)             # 8 là mặc định
+                qs = np.concatenate([queries] * 4)[:2 * size + 4]     # ba lượt: hai lượt đầy và một lượt 4 câu
                 want = self.one_by_one(col, ref, [(q, 60, {"g": [0, 9]}, True) for q in qs])
                 before = col.info()["scans"]
                 got = col.search_many(qs, 60, {"g": [0, 9]})
@@ -143,11 +160,76 @@ class TestBatching(Base):
         t.join()
         self.assertEqual([type(e) for e in t.errors], [BadRequest] * 5)
 
+    def test_answer_is_from_the_moment_of_the_scan(self):
+        """Ghi đè, xoá, thêm (nới đoạn), gộp đoạn, đóng bộ xảy ra giữa lúc quét và lúc chốt: kết quả vẫn là của lúc
+        quét."""
+        for mode, gpu, budget in MODES:
+            def overwrite(col, ids):
+                col.upsert(ids, clustered(np.random.default_rng(3), len(ids)), [{"g": 100, "y": 1}] * len(ids))
+
+            def grow(col, ids):
+                rng = np.random.default_rng(4)
+                col.upsert(list(range(50_000, 51_500)), clustered(rng, 1500), [{"g": 100, "y": 2}] * 1500)
+
+            def compact(col, ids):
+                col.delete(ids)
+                col.compact()
+
+            def close(col, ids):
+                col.close(snapshot=False)
+
+            for change in (overwrite, grow, compact, close):
+                with self.subTest(mode=mode, change=change.__name__):
+                    col, ref, queries = self.build(mode, gpu, budget)
+                    before = col.search(queries[0], 60)
+                    self.assertSame([ids_scores(before)], [ref.search(queries[0], 60, None, True)])
+                    ids = [h["id"] for h in before]
+                    finished = changed_after_scan(col, lambda: change(col, ids))
+                    got = col.search(queries[0], 60)
+                    self.assertEqual(got, before)                   # cả id, điểm lẫn cột
+                    self.assertEqual(finished(), int(mode == "gpu"))     # CPU hay vector ngoài card: chốt trong khoá
+
+    def test_full_card_path_finishes_outside_the_lock(self):
+        if GPU is None:
+            self.skipTest("không có card")
+        col, ref, queries = self.build("gpu", GPU, None)
+        finish, held = col._finish, []
+
+        def spy(ask, part, cols):
+            held.append(col.lock._is_owned())
+            finish(ask, part, cols)
+
+        col._finish = spy
+        qs = np.concatenate([queries] * 4)[:40]
+        got = col.search_many(qs, 10)
+        self.assertEqual(held, [False] * 40)
+        self.assertSame([ids_scores(h) for h in got], [ref.search(q, 10, None, True) for q in qs])
+
+    def test_error_while_finishing_reaches_only_that_caller(self):
+        if GPU is None:
+            self.skipTest("không có card")
+        col, ref, queries = self.build("gpu", GPU, None)
+        finish = col._finish
+
+        def broken(ask, part, cols):
+            if ask.k == 7:
+                raise RuntimeError("hỏng lúc chốt")
+            finish(ask, part, cols)
+
+        col._finish = broken
+        with col.lock:
+            t = Together([lambda k=k: col.search(queries[0], k) for k in (5, 7, 9)])
+            wait_queued(col, 3)
+        t.join()
+        self.assertEqual([type(e) for e in t.errors], [type(None), RuntimeError, type(None)])
+        self.assertEqual([len(t.out[0]), len(t.out[2])], [5, 9])
+        self.assertEqual(len(col.search(queries[0], 5)), 5)      # lượt sau vẫn chạy
+
     def test_batch_size_is_configurable(self):
-        for bad in (0, 9, 2.0, True):
+        for bad in (0, 17, 2.0, True):
             with self.subTest(bad=bad), self.assertRaises(BadRequest):
                 Database(self.tmp / "bad", gpu=None, snapshot_every_s=0, max_batch=bad)
-        for size in (1, 3):
+        for size in (1, 3, 8, 11):
             with self.subTest(size=size):
                 col, ref, queries = self.build("gpu", GPU, None, max_batch=size)
                 todo = asks(queries, 7)

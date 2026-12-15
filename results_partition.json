@@ -1,0 +1,49 @@
+{
+ "note": "python bench_partition.py --root <thu muc> --rows 400000 --budget-mb 160 --big-budget-mb 3000 --queries 120; RTX 4070, hat giong 2026; 16 mien, 80% cau hoi vao 2 mien nong; ket qua 2 cach giong het tung bit (kiem tra trong script)",
+ "runs": [
+  {
+   "partition": false,
+   "budget_mb": 160.0,
+   "load_rows_per_s": 10774,
+   "p50_ms": 118.77,
+   "p95_ms": 182.95,
+   "segments": 1,
+   "resident_segments": 0,
+   "swaps": 0,
+   "skipped_per_query": 0.0
+  },
+  {
+   "partition": true,
+   "budget_mb": 160.0,
+   "load_rows_per_s": 10148,
+   "p50_ms": 8.57,
+   "p95_ms": 19.82,
+   "segments": 16,
+   "resident_segments": 6,
+   "swaps": 2,
+   "skipped_per_query": 15.0
+  },
+  {
+   "partition": false,
+   "budget_mb": 3000.0,
+   "load_rows_per_s": 10306,
+   "p50_ms": 2.01,
+   "p95_ms": 2.3,
+   "segments": 1,
+   "resident_segments": 1,
+   "swaps": 0,
+   "skipped_per_query": 0.0
+  },
+  {
+   "partition": true,
+   "budget_mb": 3000.0,
+   "load_rows_per_s": 11669,
+   "p50_ms": 2.11,
+   "p95_ms": 2.53,
+   "segments": 16,
+   "resident_segments": 16,
+   "swaps": 0,
+   "skipped_per_query": 15.0
+  }
+ ]
+}

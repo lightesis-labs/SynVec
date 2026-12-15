@@ -40,7 +40,7 @@ class TextSearch:
         return dict(col.upsert(ids, vectors, cols, texts), truncated=truncated)
 
     def search(self, col, texts=None, k=10, flt=None, refine=True, rerank=False, candidates=None, with_text=False,
-               vectors=None):
+               vectors=None, coarse=None, probe=None):
         """Một danh sách kết quả cho mỗi câu. vectors None: tạo từ texts. rerank: lấy `candidates` kết quả gần
         nhất theo vector rồi để mô hình chấm lại từng cặp (câu hỏi, văn bản), giữ k cao nhất; hàng không có văn bản
         mang rerank_score None và xếp sau."""
@@ -66,7 +66,7 @@ class TextSearch:
         elif texts is not None and len(vectors) != len(texts):
             raise BadRequest("số vector khác số câu hỏi dạng văn bản")
         want = min(max(k, candidates), MAX_CANDIDATES) if rerank and k > 0 else k
-        results = col.search_many(vectors, want, flt, refine)
+        results = col.search_many(vectors, want, flt, refine, coarse, probe)
         if rerank or with_text:
             found = col.texts({h["id"] for hits in results for h in hits})
             if rerank:
@@ -91,3 +91,26 @@ class TextSearch:
                 h["rerank_score"] = float(score)
         for hits in results:                        # sort ổn định: hàng không có văn bản giữ thứ tự theo vector
             hits.sort(key=lambda h: (1, 0.0, 0) if h["rerank_score"] is None else (0, -h["rerank_score"], h["id"]))
+
+    def keyword_search(self, col, query, k=10, flt=None, mode="any", vectors=None, hybrid=False, refine=True,
+                       vector_weight=1.0, keyword_weight=1.0, with_text=False, coarse=None, probe=None):
+        """Tìm từ khoá trong văn bản đi kèm. Có `vectors` (đúng một vector) hoặc hybrid=True (mô hình tạo vector từ
+        chính `query`) thì tìm lai: trộn thứ hạng theo vector và theo từ khoá (xem keyword.py). Trả về một danh sách."""
+        if not isinstance(query, str):
+            raise BadRequest("từ khoá phải là chuỗi")
+        if vectors is None and hybrid:
+            vectors = self._embed(col, [query], query=True)[0]
+        if vectors is None:
+            if coarse is not None or probe is not None:
+                raise BadRequest("coarse, probe chỉ dùng khi tìm kèm vector")
+            hits = col.keyword_search(query, k, flt, mode)
+        else:
+            if len(vectors) != 1:
+                raise BadRequest("tìm lai nhận đúng một vector")
+            hits = col.hybrid_search(vectors[0], query, k, flt, mode, refine, vector_weight, keyword_weight, coarse,
+                                     probe)
+        if with_text:
+            found = col.texts({h["id"] for h in hits})
+            for h in hits:
+                h["text"] = found.get(h["id"])
+        return hits

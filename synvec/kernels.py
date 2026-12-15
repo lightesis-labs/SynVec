@@ -1,26 +1,40 @@
 """Chấm điểm 8 bit và chọn ứng viên: một cách trên card (nhân SynBit), một cách trên CPU (NumPy).
 
-Hai cách cho ra CÙNG điểm nguyên: tích int8 x int8 cộng dồn tối đa dim * 127^2 < 2^24 nên float32 trên CPU
-cũng chính xác tuyệt đối, bất kể thứ tự cộng. Chọn ứng viên: mọi hàng có điểm >= điểm thứ c (kể cả hoà),
-nên kết quả không phụ thuộc cách chia đoạn; thứ tự cuối cùng do (điểm giảm, id tăng) quyết định.
+Hai cách cho ra CÙNG điểm nguyên: card cộng bằng int32 (đủ cho dim * 127^2), CPU nhân bằng float32 theo từng khúc
+chiều đủ ngắn để tổng mỗi khúc < 2^24 (chính xác tuyệt đối, bất kể thứ tự cộng) rồi cộng các khúc bằng int32.
+Chọn ứng viên: mọi hàng có điểm >= điểm thứ c (kể cả hoà), nên kết quả không phụ thuộc cách chia đoạn; thứ tự
+cuối cùng do (điểm giảm, id tăng) quyết định.
+
+Trên card, cả chuỗi chấm + lọc -> chọn ứng viên -> chấm lại float64 được xếp lệnh một lượt, máy chỉ chờ card một
+lần ở cuối rồi chép về đúng các ứng viên (không chép điểm của cả đoạn).
 """
+import ctypes as C
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import paths  # noqa: F401  (thêm SynBit vào đường dẫn)
-from experiments.quant_1m import speed
+from . import native, paths  # noqa: F401  (paths: thêm SynBit vào đường dẫn)
 from synbit import rust_core
 from synbit.backends import Runner
+from synbit.cpu_ref import FAULTS, Fault
 
-GROUP = speed.GROUP
-LOWEST = -2147483647          # điểm của hàng bị loại (chết hoặc không thoả bộ lọc)
+GROUP = 64                    # số hàng mỗi khối khi tìm điểm lớn nhất và gom ứng viên
+MAX_DIM = 4096
+# số từ (4 chiều int8) mà tổng tích vẫn < 2^24, tức float32 còn cộng chính xác
+EXACT_WORDS = (2 ** 24 - 1) // (4 * 127 ** 2)
+LOWEST = -2147483647         # điểm của hàng bị loại (chết hoặc không thoả bộ lọc)
+FLOOR = -(1 << 27)           # thấp hơn mọi điểm thật (dim * 127^2 < 2^27) và cao hơn LOWEST
 I32_MIN, I32_MAX = -2147483648, 2147483647
-# nhân chấm điểm nhận đúng 1, 2, 4 hoặc 8 câu một lượt: lượt m câu dùng cỡ nhỏ nhất đủ chứa (nhân 8 câu chạy cho
-# một câu chậm hơn khoảng hai lần so với nhân 1 câu)
-WIDTHS = (1, 2, 4, 8)
+CAP = 2048                   # số ứng viên tối đa card trả về cho một câu trong một đoạn
+SLOTS = 32            # số đoạn xếp lệnh chung một lần chờ card; giữ vùng kết quả ngoài hạn mức ở mức cố định
+# nhân chấm điểm nhận đúng 1, 2, 4, 8 hoặc 16 câu một lượt: lượt m câu dùng cỡ nhỏ nhất đủ chứa. 32 câu không lợi
+# hơn 16 (RTX 4070, 1 triệu x 768: chờ card 10,9 ms so với 4,9 ms)
+WIDTHS = (1, 2, 4, 8, 16)
+# trần lượt mặc định: với 16-24 người hỏi cùng lúc, lượt 8 để hai lượt chạy gối nhau nên nhanh hơn lượt 16 khoảng 10%.
+# 16 lợi cho search_many nhiều câu (+22%) và từ 32 người hỏi trở lên (+7..20%), bật bằng max_batch=16. Đo: bench_batch.py
+DEFAULT_BATCH = 8
 
 
 def width_for(m):
@@ -34,23 +48,36 @@ class Scan:
         self.buf, self.pitch, self.used, self.m = buf, pitch, used, m
         self.block_max = None               # [m, khối 64 hàng] trên máy, tính một lần khi cần
 
-# Ba nhân dưới đây làm cho cả lượt m câu trong một lần gọi: điểm câu j nằm ở ô j * pitch.. của sc.
-KEEP = f"""def keep(t: index, sc: i32s, cols: i32s, bounds: i32s, ncols: i32, pitch: i32, used: i32) -> None:
-    j = t // used
-    row = t % used
-    bad = 0
-    c = 0
-    while c < ncols:
-        x = cols[c * pitch + row]
-        at = (j * ncols + c) * 2
-        if x < bounds[at]:
-            bad = 1
-        if x > bounds[at + 1]:
-            bad = 1
-        c += 1
-    if bad == 1:
-        sc[j * pitch + row] = {LOWEST}
-"""
+
+def score_source(nq, bits=False):
+    """Nhân chấm điểm + lọc: nq câu trong một lượt đọc mỗi hàng. v: mã [words, n] (mỗi từ 4 chiều int8, chiều đầu ở
+    byte thấp); q: mã câu hỏi [nq, words] gói giống hàng; bounds: [nq, ncols, 2]; điểm câu j ở o[j * n + hàng]
+    (LOWEST nếu hàng chết / không thoả bộ lọc câu j). Hàng bị mọi câu loại thì không đọc mã. Điểm câu 0 là giá trị
+    trả về (vùng kết quả của lượt chạy chính là o). bits: v và q là chỉ mục 1 bit (pack_bits), điểm = -(số bit
+    khác nhau); mọi phần khác giống hệt nên chọn ứng viên dùng lại được."""
+    lines = ["def score(t: index, v: i32s, q: i32s, o: i32s, cols: i32s, bounds: i32s, words: i32, n: i32, "
+             "ncols: i32) -> i32:"]
+    lines += [f"    bad{j} = 0" for j in range(nq)]
+    lines += ["    c = 0", "    while c < ncols:", "        x = cols[c * n + t]"]
+    for j in range(nq):
+        lines += [f"        at = ({j} * ncols + c) * 2", "        if x < bounds[at]:", f"            bad{j} = 1",
+                  "        if x > bounds[at + 1]:", f"            bad{j} = 1"]
+    lines.append("        c += 1")
+    lines += [f"    s{j} = 0" for j in range(nq)]
+    lines += ["    i = 0", "    end = words", f"    if {' + '.join(f'bad{j}' for j in range(nq))} == {nq}:",
+              "        end = 0", "    while i < end:", "        x = v[i * n + t]"]
+    if bits:
+        lines += [f"        s{j} -= popcount(x ^ q[{j} * words + i])" for j in range(nq)]
+    else:
+        lines += [f"        s{j} += dot4(x, q[{j} * words + i])" for j in range(nq)]
+    lines.append("        i += 1")
+    for j in range(nq):
+        lines += [f"    if bad{j} == 1:", f"        s{j} = {LOWEST}"]
+    lines += [f"    o[{j} * n + t] = s{j}" for j in range(1, nq)]
+    lines.append("    return s0")
+    return "\n".join(lines) + "\n"
+
+
 GMAX = f"""def gmax(g: index, sc: i32s, blocks: i32, used: i32, pitch: i32) -> i32:
     base = (g // blocks) * pitch
     first = (g % blocks) * {GROUP}
@@ -63,6 +90,226 @@ GMAX = f"""def gmax(g: index, sc: i32s, blocks: i32, used: i32, pitch: i32) -> i
             m = x
         i += 1
     return m
+"""
+# Chọn ứng viên ngay trên card, một nhóm 256 luồng cho mỗi câu (không chờ máy giữa chừng):
+#   1. tìm a = điểm lớn nhất thứ c giữa các khối 64 hàng. Có ít nhất c hàng >= a, nên mọi hàng >= a chắc chắn chứa
+#      c hàng tốt nhất (kể cả hoà). Máy tự xếp lại và cắt đúng c, nên dư vài hàng không đổi kết quả (đo 1 triệu vector,
+#      c = 800: khoảng 820 hàng).
+#   2. chỉ khi quá cap hàng (dữ liệu dồn cụm): tìm đúng điểm của hàng thứ c rồi đếm lại.
+#   3. ghi mọi hàng >= a: res[j] = số hàng, hàng thứ i của câu j ở res[m + (i * m + j) * 2], điểm ở ô kế bên. Vẫn quá
+#      cap (quá nhiều hàng bằng điểm) thì chỉ ghi số hàng, máy chuyển sang đường dự phòng.
+# Luồng lane xét các khối lane, lane + 256, ... nên hàng tốt nằm dồn một chỗ vẫn chia việc khá đều.
+def _count_rows(mark, pad):
+    """Mã đếm số hàng có điểm >= mark: n của luồng, total cả nhóm (cần barrier trước khi ghi đè sh)."""
+    code = f"""n = 0
+g = lane
+while g < blocks:
+    if gm[base + g] >= {mark}:
+        i = g * {GROUP}
+        last = min(i + {GROUP}, used)
+        while i < last:
+            if sc[j * pitch + i] >= {mark}:
+                n += 1
+            i += 1
+    g += 256
+sh[lane] = n
+barrier()
+total = 0
+i = 0
+while i < 256:
+    total += sh[i]
+    i += 1
+"""
+    return "".join(pad + line + "\n" for line in code.splitlines())
+
+
+SELECT = f"""def select(t: index, gm: i32s, sc: i32s, want: i32s, res: i32s, m: i32, blocks: i32, used: i32, pitch: i32, cap: i32) -> None:
+    sh: i32s = shared(256)
+    j = t // 256
+    lane = t % 256
+    c = want[j]
+    base = j * blocks
+    hi = {LOWEST}
+    lo = {I32_MAX}
+    n = 0
+    g = lane
+    while g < blocks:
+        x = gm[base + g]
+        if x > {LOWEST}:
+            n += 1
+            if x > hi:
+                hi = x
+            if x < lo:
+                lo = x
+        g += 256
+    sh[lane] = hi
+    barrier()
+    i = 0
+    while i < 256:
+        if sh[i] > hi:
+            hi = sh[i]
+        i += 1
+    barrier()
+    sh[lane] = lo
+    barrier()
+    i = 0
+    while i < 256:
+        if sh[i] < lo:
+            lo = sh[i]
+        i += 1
+    barrier()
+    sh[lane] = n
+    barrier()
+    eligible = 0
+    i = 0
+    while i < 256:
+        eligible += sh[i]
+        i += 1
+    barrier()
+    if eligible == 0:
+        if lane == 0:
+            res[j] = 0
+        return
+    a = {FLOOR}
+    if eligible >= c:
+        a = lo
+        b = hi
+        while a < b:
+            mid = a + (b - a + 1) // 2
+            n = 0
+            g = lane
+            while g < blocks:
+                if gm[base + g] >= mid:
+                    n += 1
+                g += 256
+            sh[lane] = n
+            barrier()
+            total = 0
+            i = 0
+            while i < 256:
+                total += sh[i]
+                i += 1
+            barrier()
+            if total >= c:
+                a = mid
+            else:
+                b = mid - 1
+{_count_rows("a", "    ")}    barrier()
+    if total > cap:
+        b = hi
+        while a < b:
+            mid = a + (b - a + 1) // 2
+{_count_rows("mid", "            ")}            barrier()
+            if total >= c:
+                a = mid
+            else:
+                b = mid - 1
+{_count_rows("a", "        ")}        barrier()
+    to = 0
+    i = 0
+    while i < lane:
+        to += sh[i]
+        i += 1
+    if lane == 0:
+        res[j] = total
+    if total > cap:
+        return
+    g = lane
+    while g < blocks:
+        if gm[base + g] >= a:
+            i = g * {GROUP}
+            last = min(i + {GROUP}, used)
+            while i < last:
+                x = sc[j * pitch + i]
+                if x >= a:
+                    at = m + (to * m + j) * 2
+                    res[at] = i
+                    res[at + 1] = x
+                    to += 1
+                i += 1
+        g += 256
+"""
+# Chấm lại float64 của các ứng viên, vector float32 nằm trên card. SynBit chưa có số 64 bit nên viết thẳng bằng PTX:
+# cộng lần lượt theo chiều, có .rn nên trình dịch không được gộp hay đổi thứ tự: giống từng bit với exact_dot trên CPU.
+# Luồng i * m + j chấm ứng viên thứ i của câu j (theo bảng res của nhân select). Chỉ số hàng ngoài [0, used) báo lỗi.
+EXACT_PTX = """
+.version 6.0
+.target sm_50
+.address_size 64
+.visible .entry exact(
+    .param .u64 p_vec, .param .u64 p_q, .param .u64 p_res, .param .u64 p_out, .param .u64 p_status,
+    .param .u32 p_used, .param .u32 p_dim, .param .u32 p_m, .param .u32 p_cap)
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %a<8>;
+    .reg .f64 %d<3>;
+    .reg .f32 %f0;
+    .reg .pred %p0;
+    mov.u32 %r0, %ntid.x;
+    mov.u32 %r1, %ctaid.x;
+    mov.u32 %r2, %tid.x;
+    mad.lo.u32 %r0, %r1, %r0, %r2;
+    ld.param.u32 %r3, [p_m];
+    ld.param.u32 %r4, [p_cap];
+    mul.lo.u32 %r5, %r3, %r4;
+    setp.ge.u32 %p0, %r0, %r5;
+    @%p0 bra DONE;
+    div.u32 %r6, %r0, %r3;
+    rem.u32 %r7, %r0, %r3;
+    ld.param.u64 %a0, [p_res];
+    mul.wide.u32 %a1, %r7, 4;
+    add.u64 %a1, %a0, %a1;
+    ld.global.s32 %r8, [%a1];
+    setp.gt.s32 %p0, %r8, %r4;
+    @%p0 bra DONE;
+    setp.ge.s32 %p0, %r6, %r8;
+    @%p0 bra DONE;
+    shl.b32 %r9, %r0, 1;
+    add.u32 %r9, %r9, %r3;
+    mul.wide.u32 %a1, %r9, 4;
+    add.u64 %a1, %a0, %a1;
+    ld.global.u32 %r10, [%a1];
+    ld.param.u32 %r11, [p_used];
+    setp.ge.u32 %p0, %r10, %r11;
+    @%p0 bra BAD;
+    ld.param.u32 %r12, [p_dim];
+    mul.wide.u32 %a2, %r10, %r12;
+    shl.b64 %a2, %a2, 2;
+    ld.param.u64 %a3, [p_vec];
+    add.u64 %a2, %a2, %a3;
+    mul.lo.u32 %r13, %r7, %r12;
+    mul.wide.u32 %a4, %r13, 8;
+    ld.param.u64 %a5, [p_q];
+    add.u64 %a4, %a4, %a5;
+    ld.global.f32 %f0, [%a2];
+    cvt.f64.f32 %d1, %f0;
+    ld.global.f64 %d2, [%a4];
+    mul.rn.f64 %d0, %d1, %d2;
+    mov.u32 %r14, 1;
+LOOP:
+    setp.ge.u32 %p0, %r14, %r12;
+    @%p0 bra STORE;
+    add.u64 %a2, %a2, 4;
+    add.u64 %a4, %a4, 8;
+    ld.global.f32 %f0, [%a2];
+    cvt.f64.f32 %d1, %f0;
+    ld.global.f64 %d2, [%a4];
+    mul.rn.f64 %d1, %d1, %d2;
+    add.rn.f64 %d0, %d0, %d1;
+    add.u32 %r14, %r14, 1;
+    bra LOOP;
+STORE:
+    ld.param.u64 %a6, [p_out];
+    mul.wide.u32 %a7, %r0, 8;
+    add.u64 %a6, %a6, %a7;
+    st.global.f64 [%a6], %d0;
+    bra DONE;
+BAD:
+    ld.param.u64 %a6, [p_status];
+    atom.global.max.u32 %r15, [%a6], 1;
+DONE:
+    ret;
+}
 """
 GATHER = f"""def gather(t: index, sc: i32s, which: i32s, gid: i32s, used: i32, per_query: i32, pitch: i32) -> i32:
     slot = t // {GROUP}
@@ -101,6 +348,43 @@ def query_code(q, scale, words):
     return raw.astype(np.int32)
 
 
+def pack_bits(codes):
+    """[words, n] mã 8 bit -> [ceil(words / 8), n] chỉ mục 1 bit: mỗi chiều một bit (mã > 0), chiều d nằm ở bit
+    d % 32 của từ d // 32."""
+    words, n = codes.shape
+    out = np.zeros((-(-words // 8), n), np.uint32)
+    for w in range(words):
+        x = codes[w]
+        nonzero = ((x & 0x7F7F7F7F) + 0x7F7F7F7F) | x             # bit cao của mỗi byte khác 0
+        positive = (nonzero & ~x & 0x80808080) >> 7               # khác 0 và không âm: bit 0, 8, 16, 24
+        out[w // 8] |= ((positive * 0x00204081) >> 21 & 15) << (4 * (w % 8))     # dồn 4 bit đó lại
+    return out
+
+
+def query_bits(qcode):
+    """Mã 1 bit của một câu hỏi từ mã 8 bit của nó (int32[4 * words])."""
+    return pack_bits(qcode.astype(np.int8).view(np.uint32)[:, None])[:, 0]
+
+
+def cpu_hamming(bits, used, queries, chunk=4096):
+    """-(số bit khác nhau) của nhiều câu trên `used` hàng đầu; giống hệt nhân trên card. bits: [bwords, cap] uint32;
+    queries: [m, bwords] uint32. Trả về [m, used]."""
+    queries = np.ascontiguousarray(queries, np.uint32)
+    out = np.empty((len(queries), used), np.int32)
+    lib = native.load()
+
+    def block(lo):
+        hi = min(used, lo + chunk)
+        if lib is not None:
+            native.scan(lib, bits, queries, out, lo, hi, True)
+            return
+        for j, q in enumerate(queries):
+            out[j, lo:hi] = -np.bitwise_count(bits[:, lo:hi] ^ q[:, None]).sum(axis=0, dtype=np.int32)
+
+    list(_POOL.map(block, range(0, used, chunk)))
+    return out
+
+
 def pick(scores, ids, c):
     """Mọi vị trí có điểm >= điểm thứ c (bỏ LOWEST), xếp theo (điểm giảm, id tăng)."""
     live = np.flatnonzero(scores > LOWEST)
@@ -112,8 +396,22 @@ def pick(scores, ids, c):
 
 def cpu_scores(codes, used, qcodes, chunk=4096):
     """Điểm int8 của nhiều câu trên CPU, giống hệt card. codes: [words, cap] uint32 (cột trước); qcodes: [m, 4 * words].
-    Trả về [m, used]. Không chuyển vị: xem mỗi khối là [words, hàng, 4 byte] rồi cộng 4 tích ma trận float32 (chính
-    xác vì tổng < 2^24). Các khối chạy song song trên mọi lõi (NumPy nhả khoá GIL khi đổi kiểu và nhân)."""
+    Trả về [m, used]. Dùng đoạn mã máy nếu đã dựng (native/), không thì NumPy."""
+    lib = native.load()
+    if lib is None:
+        return numpy_scores(codes, used, qcodes, chunk)
+    words, m = codes.shape[0], len(qcodes)
+    packed = np.ascontiguousarray(qcodes.astype(np.int8)).view(np.uint32).reshape(m, words)
+    out = np.empty((m, used), np.int32)
+    list(_POOL.map(lambda lo: native.scan(lib, codes, packed, out, lo, min(used, lo + chunk), False),
+                   range(0, used, chunk)))
+    return out
+
+
+def numpy_scores(codes, used, qcodes, chunk=4096):
+    """Đường NumPy của cpu_scores. Không chuyển vị: xem mỗi khối là [words, hàng, 4 byte] rồi cộng 4 tích ma trận
+    float32, mỗi lần tối đa EXACT_WORDS từ (chính xác vì tổng < 2^24). Các khối chạy song song trên mọi lõi (NumPy
+    nhả khoá GIL khi đổi kiểu và nhân)."""
     words, m = codes.shape[0], len(qcodes)
     qb = qcodes.astype(np.float32).reshape(m, words, 4)
     out = np.empty((m, used), np.int32)
@@ -121,10 +419,14 @@ def cpu_scores(codes, used, qcodes, chunk=4096):
     def block(lo):
         hi = min(used, lo + chunk)
         raw = codes[:, lo:hi].view(np.int8).reshape(words, hi - lo, 4)
-        acc = np.zeros((m, hi - lo), np.float32)
-        for b in range(4):
-            acc += qb[:, :, b] @ raw[:, :, b].astype(np.float32)
-        out[:, lo:hi] = acc.astype(np.int32)
+        total = np.zeros((m, hi - lo), np.int32)
+        for first in range(0, words, EXACT_WORDS):
+            span = slice(first, first + EXACT_WORDS)
+            part = np.zeros((m, hi - lo), np.float32)
+            for b in range(4):
+                part += qb[:, span, b] @ raw[span, :, b].astype(np.float32)
+            total += part.astype(np.int32)
+        out[:, lo:hi] = total
 
     list(_POOL.map(block, range(0, used, chunk)))
     return out
@@ -145,15 +447,29 @@ def cpu_keep(scores, cols, used, bounds):
 
 
 class GpuKernels:
-    """Các nhân dùng chung cho mọi đoạn trên một card. Gọi dưới khoá card."""
+    """Các nhân dùng chung cho mọi đoạn trên một card. Gọi dưới khoá card.
+
+    Đường tìm chính: begin(); scores(wait=False) + queue() cho mỗi đoạn (chỉ xếp lệnh); finish() chờ card một lần và
+    kiểm lỗi; fetch() chép về đúng các ứng viên. scores() + candidates() là đường dự phòng (hoà quá nhiều, k quá
+    lớn)."""
 
     def __init__(self, gpu, max_batch):
         self.gpu = gpu
-        self.score = {w: Runner(gpu, rust_core.compile_source(speed.synbit_source("int8", w)))
+        self.score = {w: Runner(gpu, rust_core.compile_source(score_source(w)))
                       for w in WIDTHS if w <= width_for(max_batch)}
-        self.keep, self.gmax, self.gather, self.copy, self.scatter = (
-            Runner(gpu, rust_core.compile_source(src)) for src in (KEEP, GMAX, GATHER, COPY, SCATTER))
-        self.bufs = {}
+        self.hamming = {w: Runner(gpu, rust_core.compile_source(score_source(w, bits=True))) for w in self.score}
+        self.gmax, self.select, self.gather, self.copy, self.scatter = (
+            Runner(gpu, rust_core.compile_source(src)) for src in (GMAX, SELECT, GATHER, COPY, SCATTER))
+        self.exact = gpu.load_ptx(EXACT_PTX, "exact")
+        # một ô trạng thái chung: xếp nhiều nhân nối nhau rồi chỉ kiểm lỗi một lần
+        self.status = gpu.alloc(4)
+        for r in self._runners():
+            r.status.free()
+            r.status = self.status
+        self.bufs, self.sent = {}, {}
+
+    def _runners(self):
+        return (*self.score.values(), *self.hamming.values(), self.gmax, self.select, self.gather, self.copy, self.scatter)
 
     def _buf(self, name, nbytes):
         """Vùng nhớ card dùng lại theo tên, chỉ cấp lại khi cần lớn hơn."""
@@ -162,52 +478,121 @@ class GpuKernels:
             if buf is not None:
                 buf.free()
                 del self.bufs[name]
+                self.sent.pop(name, None)
             buf = self.bufs[name] = self.gpu.alloc(nbytes)
         return buf
 
-    def _send(self, name, values):
-        values = np.ascontiguousarray(values, np.int32).ravel()
-        return self._buf(name, values.nbytes).upload(values), len(values)
+    def _send(self, name, values, dtype=np.int32):
+        """Chép tham số lên, xếp sau các lệnh đang chờ (không đợi card). Trả (vùng nhớ, số phần tử)."""
+        values = np.ascontiguousarray(values, dtype).ravel()
+        buf, data = self._buf(name, values.nbytes), values.tobytes()
+        if self.sent.get(name) != (buf, data):         # cùng tham số cho nhiều đoạn: chép một lần (nội dung vẫn còn trên card)
+            buf.upload_in_order(values)
+            self.sent[name] = (buf, data)
+        return buf, len(values)
 
-    def run(self, runner, count, scalars, arrays, out=None):
-        runner.reset_status()
-        runner.launch(count, out or self._buf("unused", 4 * count), scalars, arrays)
-        runner.check()
+    def run(self, runner, count, scalars, arrays, out=None, wait=True):
+        """wait=False: chỉ xếp lệnh (giữa begin() và finish()), lỗi kiểm một lần ở finish()."""
+        out = out or self._buf("unused", 4 * count)       # luồng nào cũng ghi một ô kết quả: phải đủ 4 * count byte
+        if wait:
+            self.begin()
+        runner.launch(count, out, scalars, arrays)
+        if wait:
+            self.finish()
 
-    def upload_at(self, dst, pitch, first, block):
+    def begin(self):
+        self.status.zero()
+
+    def finish(self):
+        """Chờ mọi lệnh đã xếp và báo lỗi nếu có nhân nào gặp lỗi."""
+        self.gpu.sync()
+        code = int(self.status.download(1, np.int32)[0])
+        if code:
+            raise Fault(FAULTS.get(code, f"fault {code}"))
+
+    def upload_at(self, dst, pitch, first, block, wait=True):
         """Chép block [rows_kind, m] uint32 vào dst ở cột first..first+m (bước pitch)."""
         block = np.ascontiguousarray(block, np.uint32)
         kinds, m = block.shape
         if not block.size:
             return
-        src = self._buf("copy", max(block.nbytes, 1 << 20)).upload(block.ravel())
-        self.run(self.copy, block.size, [pitch, first, m], [(src, block.size), (dst, kinds * pitch)])
+        src = self._buf("copy", max(block.nbytes, 1 << 20)).upload_in_order(block.ravel())
+        self.run(self.copy, block.size, [pitch, first, m], [(src, block.size), (dst, kinds * pitch)], wait=wait)
 
-    def scatter_i32(self, dst, size, at, val):
+    def scatter_i32(self, dst, size, at, val, wait=True):
         if not len(at):
             return
-        self.run(self.scatter, len(at), [], [(dst, size), self._send("at", at), self._send("val", val)])
+        self.run(self.scatter, len(at), [], [(dst, size), self._send("at", at), self._send("val", val)], wait=wait)
 
-    def scores(self, d_codes, d_cols, pitch, used, qcodes, bounds, d_out=None):
+    def scores(self, d_codes, d_cols, pitch, used, qcodes, bounds, d_out=None, wait=True, bits=False):
         """Điểm int8 + lọc cho `used` hàng đầu của m câu trong một lượt quét, để lại trên card ở d_out (mặc định:
-        vùng chung), câu j bắt đầu ở ô j * pitch. qcodes: int32[m, 4 * words]; bounds: m bộ [ncols, 2]."""
-        m, words = len(qcodes), qcodes.shape[1] // 4
+        vùng chung), câu j bắt đầu ở ô j * pitch. qcodes: int32[m, 4 * words] (mỗi chiều một số); bounds: m bộ
+        [ncols, 2]. wait=False: chỉ xếp lệnh, lỗi kiểm ở finish(). bits: d_codes là chỉ mục 1 bit và qcodes là
+        uint32[m, bwords]."""
+        if bits:
+            packed = np.ascontiguousarray(qcodes, np.uint32).view(np.int32)
+        else:
+            packed = np.ascontiguousarray(qcodes.astype(np.int8)).view(np.int32)
+        m, words = packed.shape
         w = width_for(m)
         if d_out is None:
             d_out = self._buf("scores", 4 * w * pitch)
-        queries = self._send("q", np.concatenate((qcodes, np.repeat(qcodes[:1], w - m, 0))))  # đệm bằng câu đầu
-        self.run(self.score[w], used, [words, pitch],
-                 [(d_codes, words * pitch), queries, (d_out, (w - 1) * pitch + used)])
-        bounds = np.stack(bounds)
+        queries = self._send("q", np.concatenate((packed, np.repeat(packed[:1], w - m, 0))))    # đệm bằng câu đầu
+        bounds = np.stack((*bounds, *([bounds[0]] * (w - m))))
         ncols = bounds.shape[1]
-        self.run(self.keep, m * used, [ncols, pitch, used],
-                 [(d_out, (m - 1) * pitch + used), (d_cols, ncols * pitch), self._send("bounds", bounds)])
+        if wait:
+            self.begin()
+        (self.hamming if bits else self.score)[w].launch(used, d_out, [words, pitch, ncols],
+                             [(d_codes, words * pitch), queries, (d_out, (w - 1) * pitch + used),
+                              (d_cols, ncols * pitch), self._send("bounds", bounds)])
+        if wait:
+            self.finish()
         return Scan(d_out, pitch, used, m)
 
+    def queue(self, slot, scan, wants, d_vec=None, dim=0, q64=None):
+        """Xếp lệnh chọn ứng viên cho một lượt quét (và chấm lại float64 nếu có d_vec). Kết quả nằm ở vùng `slot`,
+        đọc bằng fetch() sau finish()."""
+        m, used = scan.m, scan.used
+        blocks = -(-used // GROUP)
+        scores = (scan.buf, (m - 1) * scan.pitch + used)
+        gm = self._buf(f"gm{slot}", 4 * m * blocks)
+        self.gmax.launch(m * blocks, gm, [blocks, used, scan.pitch], [scores])
+        size = m * (1 + 2 * CAP)
+        res = self._buf(f"res{slot}", 4 * size)
+        # nhân nào cũng ghi một ô kết quả cho mỗi luồng (kể cả khi không trả gì): vùng này phải đủ 4 byte * số luồng
+        self.select.launch(256 * m, self._buf("unused", 4 * 256 * m), [m, blocks, used, scan.pitch, CAP],
+                           [(gm, m * blocks), scores, self._send("want", wants), (res, size)])
+        if d_vec is not None:
+            out = self._buf(f"exact{slot}", 8 * m * CAP)
+            query = self._send("q64", q64, np.float64)[0]
+            self.gpu.launch(self.exact, m * CAP,
+                            [d_vec, query, res, out, self.status, *map(C.c_uint32, (used, dim, m, CAP))])
+
+    def fetch(self, slot, m, expect, exact):
+        """Cho mỗi câu: (vị trí, điểm int8, điểm float64 hoặc None) của lượt đã xếp ở `slot`, chưa xếp thứ tự.
+        expect: số hàng thường gặp (chép một lần). Trả None nếu có câu nhiều ứng viên hơn CAP (hoà quá nhiều)."""
+        res = self.bufs[f"res{slot}"]
+        expect = min(expect, CAP)
+        head = res.download(m + 2 * m * expect, np.int32).copy()
+        totals = head[:m].tolist()
+        most = max(totals)
+        if most > CAP:
+            return None
+        if most > expect:
+            head = res.download(m + 2 * m * most, np.int32).copy()
+        table = head[m:].reshape(-1, m, 2)
+        scores = None
+        if exact:
+            scores = np.empty((0, m))
+            if most:
+                scores = self.bufs[f"exact{slot}"].download(m * most, np.float64).copy().reshape(most, m)
+        return [(table[:n, j, 0].astype(np.int64), table[:n, j, 1].copy(),
+                 None if scores is None else scores[:n, j].copy()) for j, n in enumerate(totals)]
+
     def candidates(self, scan, rows, cs):
-        """Cho mỗi câu rows[i] của lượt quét: (vị trí, điểm) các hàng thuộc những khối 64 hàng có thể chứa cs[i]
-        hàng tốt nhất (bỏ LOWEST). Khối được chọn khi điểm lớn nhất của khối >= điểm lớn nhất thứ c giữa các khối;
-        người gọi tự lọc tiếp."""
+        """Đường dự phòng. Cho mỗi câu rows[i] của lượt quét: (vị trí, điểm) các hàng thuộc những khối 64 hàng có thể
+        chứa cs[i] hàng tốt nhất (bỏ LOWEST). Khối được chọn khi điểm lớn nhất của khối >= điểm lớn nhất thứ c giữa
+        các khối; người gọi tự lọc tiếp."""
         used, pitch = scan.used, scan.pitch
         blocks = -(-used // GROUP)
         scores = (scan.buf, (scan.m - 1) * pitch + used)
@@ -243,8 +628,10 @@ class GpuKernels:
         return result
 
     def close(self):
-        for r in (*self.score.values(), self.keep, self.gmax, self.gather, self.copy, self.scatter):
+        for r in self._runners():
             r.close()
+        self.gpu.unload(self.exact)
+        self.status.free()
         for buf in self.bufs.values():
             buf.free()
         self.bufs = {}

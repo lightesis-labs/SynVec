@@ -4,30 +4,55 @@ Một CSDL lưu vector và tìm các vector gần nhất. Dữ liệu lưu bền
 card NVIDIA (dùng nhân của SynBit), không có card thì chạy trên CPU với **kết quả giống hệt**.
 Máy nào đã được kiểm chứng: [HO_TRO_PHAN_CUNG.md](HO_TRO_PHAN_CUNG.md).
 
-Một máy, một tiến trình máy chủ cho mỗi thư mục dữ liệu. Chạy trên Windows; đường Linux (khoá thư mục bằng
-`fcntl`) có viết nhưng **chưa thử**.
+Một máy, một tiến trình máy chủ cho mỗi thư mục dữ liệu. Chạy trên Windows và Linux (Linux mới thử trong
+container Docker Desktop trên Windows, chưa thử trên máy Linux thật).
 
-## 1. Chạy
+## 1. Cài và chạy
 
-Cần Python, NumPy và thư mục `H:\SynBit` (đổi bằng biến `SYNBIT_ROOT`). Muốn tìm theo văn bản thì cần thêm
-torch và transformers (mục 9).
+**Cách 1, Docker (một lệnh, không cần cài Python hay Rust):**
 
 ```
-cd H:\SynVec
-python -m synvec newkey --config cfg.json --tenant demo --role admin    # in khoá một lần, cấu hình chỉ lưu bản băm
-python -m synvec serve  --config cfg.json
+docker compose up -d
+docker compose logs synvec        # khoá quản trị in ra một lần, lúc chạy đầu
 ```
 
-Tệp `cfg.json` mẫu:
+Máy chủ nghe ở `http://127.0.0.1:7700`, dữ liệu nằm trong ổ Docker `data`. Muốn máy khác gọi được thì đặt
+`SYNVEC_BIND=0.0.0.0` (đổi cổng: `SYNVEC_PORT`). Có card NVIDIA:
+
+```
+docker compose -f compose.yaml -f compose.gpu.yaml up -d
+```
+
+**Cách 2, cài thẳng bằng Python** (3.10 trở lên; cần có Rust/cargo vì lõi SynBit được dựng lúc cài):
+
+```
+pip install .                                  # tự tải SynBit từ GitHub
+synvec init  --config cfg.json                 # tạo cấu hình, in khoá quản trị một lần
+synvec serve --config cfg.json
+```
+
+Đang sửa mã thì không cần cài: đặt SynBit ở thư mục cạnh SynVec (hoặc biến `SYNBIT_ROOT`) rồi gọi
+`python -m synvec ...`. Muốn tìm theo văn bản thì cần thêm torch và transformers (mục 9).
+
+**Đoạn quét nhanh cho CPU (nên dựng nếu máy không có card; kết quả không đổi):** `synvec build-native` (hoặc
+`python -m synvec build-native`). Cần `rustc`; Windows không có bộ liên kết MSVC thì lệnh tự cài bộ công cụ GNU của
+Rust (cần mạng lần đầu). Thư viện đặt cạnh mã nguồn (`synvec/native/synvec_scan.dll`, Linux `libsynvec_scan.so`,
+macOS `libsynvec_scan.dylib`); biến `SYNVEC_NATIVE_LIBRARY` chỉ tới chỗ khác. Docker tự dựng sẵn. Chưa dựng thì
+quét bằng NumPy; `info` của bộ sưu tập cho biết đang dùng gì (`cpu_scan`: `native` hay `numpy`). Đóng exe bằng
+PyInstaller thì thêm `--add-binary "<đường dẫn>/synvec_scan.dll;synvec/native"` (Linux dùng dấu `:`); tệp này chỉ cần
+thư viện hệ thống của Windows.
+
+`init` không ghi đè tệp đã có. Tệp `cfg.json` nó tạo ra:
 
 ```json
-{ "root": "D:/synvec-data", "host": "127.0.0.1", "port": 7700, "gpu": 0,
-  "backup_dir": "D:/synvec-backup", "max_batch": 8, "tenants": {} }
+{ "root": ".../synvec-data", "host": "127.0.0.1", "port": 7700, "gpu": "auto", "tenants": { "default": { "keys": {} } } }
 ```
 
-`newkey` cần tệp đã có sẵn và tự thêm khoá vào `tenants`. Các mục khác xem đầu tệp `synvec/server.py`
-(`gpu_budget_mb`, `segment_rows`, `snapshot_every_s`, `compact_ratio`, `keep_warm_ms`, `max_body_mb`, `socket_timeout_s`, `follow`).
-`"gpu": null` là chạy CPU. Máy chủ không tự mã hoá đường truyền: khi mở ra ngoài máy phải đặt sau một cổng HTTPS.
+Thêm khoá hoặc dự án: `synvec newkey --config cfg.json --tenant demo --role admin` (cấu hình chỉ lưu bản băm).
+`"gpu": "auto"` dùng card nếu có, không thì CPU; `null` là luôn chạy CPU; số là chọn card. Các mục khác xem đầu
+tệp `synvec/server.py` (`backup_dir`, `max_batch`, `gpu_budget_mb`, `segment_rows`, `snapshot_every_s`,
+`compact_ratio`, `keep_warm_ms`, `max_body_mb`, `socket_timeout_s`, `follow`). Máy chủ không tự mã hoá đường
+truyền: khi mở ra ngoài máy phải đặt sau một cổng HTTPS.
 
 Gọi từ Python:
 
@@ -48,9 +73,10 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 | Ghi, sửa, xoá | Trả lời xong là đã nằm bền trên đĩa (SQLite, ghi xuống đĩa thật mỗi lần). Lần tìm sau thấy ngay. |
 | Tìm | Top k (tối đa 1000), lọc theo khoảng trên các cột số nguyên (nhiều cột cùng lúc). |
 | Văn bản | Lưu kèm mỗi vector và trả lại khi tìm; có mô hình thì ghi, tìm, xếp hạng lại thẳng bằng văn bản (mục 9). |
+| Tìm từ khoá, tìm lai | Tìm theo chữ trong văn bản đi kèm (BM25), hoặc trộn với tìm theo vector; không cần mô hình (mục 9a). |
 | Nhiều dự án | Mỗi khoá thuộc một dự án, chỉ thấy bộ sưu tập của dự án đó. |
 | Quyền | `read` tìm; `write` thêm ghi/xoá; `admin` thêm tạo/xoá bộ, ảnh chụp, dọn, sao lưu; `replicate` cho máy bản sao. |
-| Dữ liệu lớn hơn bộ nhớ card | Phần vượt hạn mức được chép lên card theo từng câu hỏi (chậm hơn, cùng kết quả). |
+| Dữ liệu lớn hơn bộ nhớ card | Phần vượt hạn mức được chép lên card theo từng câu hỏi (chậm hơn, cùng kết quả). Chia nhóm theo miền (`partition_by`) giúp câu hỏi có lọc chỉ đụng đoạn cần, đoạn hay hỏi tự lên card (mục 3). |
 | Sao lưu | Lúc máy chủ đang chạy: `POST /v1/collections/<tên>/backup`; lúc tắt: lệnh `backup` / `restore`. |
 | Bản sao máy khác | Mục `follow` trong cấu hình: chép thay đổi theo số thứ tự; bản sao chỉ đọc. |
 | Dọn hàng đã xoá | Tự làm khi hàng chết quá 30% (`compact_ratio`), vẫn phục vụ trong lúc dọn. |
@@ -62,9 +88,53 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
   chụp hỏng hoặc không khớp thì dựng lại từ đầu.
 - **Tìm:** chấm nhanh bằng điểm 8 bit để lấy ứng viên, rồi chấm lại bằng số thực 32 bit. Nếu kết quả cuối nằm
   sát đáy danh sách ứng viên thì tự lấy thêm. Đây là tìm **gần đúng rất cao**, không phải chính xác tuyệt đối.
-- **Gộp câu hỏi (cho nhiều agent):** các câu đến cùng lúc được trả lời chung một lượt quét (tối đa `max_batch` = 8).
-  Không chờ cho đủ lô: chỉ có một người hỏi thì chạy ngay. Mỗi câu vẫn có bộ lọc và k riêng; kết quả giống hệt
-  lúc hỏi từng câu. Đổi lại, card giữ thêm 4 byte cho mỗi hàng và mỗi câu trong lượt (1 triệu hàng, 8 câu: 32 MB).
+- **Gộp câu hỏi (cho nhiều agent):** các câu đến cùng lúc được trả lời chung một lượt quét (tối đa `max_batch`, mặc
+  định 8, cao nhất 16). Không chờ cho đủ lô: chỉ có một người hỏi thì chạy ngay. Mỗi câu vẫn có bộ lọc và k riêng;
+  kết quả giống hệt lúc hỏi từng câu. Đổi lại, card giữ thêm 4 byte cho mỗi hàng và mỗi câu trong lượt (1 triệu
+  hàng, 8 câu: 32 MB; 16 câu: 64 MB).
+- **Các lượt chạy gối nhau:** khi card đã chấm điểm chính xác, phần gộp ứng viên và chốt kết quả chạy ở luồng của
+  người hỏi, ngoài khoá chung, trong lúc card quét lượt sau. Kết quả vẫn là của đúng thời điểm quét, kể cả khi có
+  người ghi, xoá, dọn hoặc đóng bộ xen vào. Đường CPU và đoạn không giữ vector trên card thì làm như cũ.
+- **Khi nào đặt `max_batch` = 16:** gửi nhiều câu một lần (`search_many`, 256 câu: 1.427 → 1.746 câu/giây) hoặc có
+  từ vài chục người hỏi cùng lúc (32–64 người: +7 đến +20%). Với 16–24 người hỏi thì 8 nhanh hơn khoảng 5–10% vì hai
+  lượt gối được lên nhau. 32 câu một lượt không lợi hơn 16 (chờ card 10,9 so với 4,9 ms) nên không hỗ trợ. Trên CPU,
+  8 và 16 chưa thấy khác rõ. Đo lại: `python bench_batch.py <thư mục CSDL>`, số thô `results_batch_width.json`.
+
+- **Chia nhóm theo miền (`partition_by`, tuỳ chọn, đặt lúc tạo bộ, không đổi được sau đó):** chọn một cột (ví dụ
+  khách hàng, loại tài liệu). Các hàng cùng giá trị cột đó nằm chung đoạn (tối đa 256 giá trị có đoạn riêng; giá trị
+  thừa vào đoạn chung). Mỗi đoạn nhớ khoảng nhỏ nhất–lớn nhất của từng cột; câu hỏi có lọc bỏ qua cả đoạn nằm ngoài
+  khoảng đó (không quét, không chép lên card). Bỏ qua chỉ khi **chắc chắn** không có hàng nào thoả, nên kết quả giống
+  hệt từng bit với bộ không chia nhóm; cách xếp đoạn chỉ đổi tốc độ. Bộ cũ không có `partition_by` mở như trước; biên
+  của đoạn không lưu riêng mà tính lại khi mở. Không chia nhóm mà dữ liệu tình cờ ghi theo từng miền thì biên cũng có ích.
+- **Đoạn nóng lên card:** mỗi đoạn có "độ nóng" (số câu hỏi quét nó, giảm dần). Cứ 8 lượt trả lời, nếu một đoạn nằm ngoài
+  card nóng gấp đôi (cộng 4) một đoạn đang trong card thì hai đoạn đổi chỗ (một đoạn nóng mỗi lần, để khỏi đổi qua đổi lại).
+  Kết quả không đổi; chỉ đỡ phải chép đoạn lên card ở mỗi câu hỏi. Chỉ đổi chỗ trong cùng một bộ sưu tập.
+### Hai cách tìm gần đúng (mặc định tắt, người hỏi tự chọn từng câu)
+
+Không chọn gì thì kết quả y như trước. Đã chọn thì card, chép tạm và CPU vẫn cho kết quả giống hệt nhau, nhưng có thể
+**sót** vài hàng đáng lẽ lọt vào top k. Số đo độ đúng và tốc độ: mục 7.
+
+- **`coarse=N` (chỉ mục 1 bit).** Mỗi chiều chỉ giữ 1 bit (dấu), nhỏ bằng 1/8 chỉ mục 8 bit. Xếp mọi hàng theo số bit
+  khác với câu hỏi, lấy N hàng đầu (ít nhất k, nhiều nhất 100.000) rồi chấm lại bằng số thực 32 bit. N càng lớn càng
+  đúng, càng chậm. Chỉ mục 1 bit dựng ở lần hỏi `coarse` đầu tiên sau khi mở (không lưu vào ảnh chụp). Có ích nhất khi
+  chỉ mục 8 bit không vừa card: bản 1 bit vừa thì câu hỏi không phải chép đoạn lên card nữa.
+- **`probe=P` (gom cụm).** Quản trị gọi một lần `build_clusters(n)` (HTTP: `POST .../cluster {"clusters": n}`; bỏ trống
+  thì `căn bậc hai số hàng / 4`, từ 2 đến 256; tối đa 1024; `0` là bỏ gom cụm). Máy tìm n tâm cụm trên một mẫu (k-means,
+  hạt giống cố định) rồi xếp lại các hàng theo cụm như một lượt dọn, vẫn ghi và tìm được trong lúc đó; hàng ghi sau vào
+  cụm gần nhất. Câu hỏi có `probe=P` chỉ quét P cụm có tâm gần nó nhất. Tâm cụm lưu trong `data.db` nên đi theo sao lưu.
+  Không dùng được cho bộ đã chia nhóm theo cột (`partition_by`). Dữ liệu đổi nhiều so với lúc gom thì gọi lại.
+  Bản sao không nhận cụm của máy chính: cần thì gọi `cluster` riêng trên bản sao.
+  **`groups=G`** (khi gom: `build_clusters(n, groups=G)`, HTTP `{"groups": G}`): gộp các cụm gần nhau thành G đoạn
+  lớn. Trên card mỗi đoạn tốn vài lần gọi card, nên 250 đoạn nhỏ làm tìm chính xác chậm tới 180 ms; gộp còn 16 đoạn thì
+  còn 22 ms, và `probe` còn quét nhanh hơn và đúng hơn (quét cả đoạn chứa cụm được chọn). Hợp với card; CPU thì
+  đoạn nhỏ lại hơi tốt hơn. Mặc định: mỗi cụm một đoạn. Số đo: mục 7.
+- Dùng cả hai cùng lúc được (`probe` thu hẹp số cụm, `coarse` xếp sơ bộ trong các cụm đó).
+
+```python
+c.cluster("kb")                                  # một lần, quyền admin
+c.search("kb", q, k=10, probe=16)
+c.search("kb", q, k=10, coarse=500)
+```
 
 ## 4. Khi có sự cố
 
@@ -84,15 +154,18 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 - Tên dự án, bộ sưu tập, cột: chữ không dấu, số, `_`, `-`, dài 1–64. Tên dự án và bộ sưu tập chỉ khác hoa/thường bị từ chối (tên cột thì phân
   biệt hoa/thường); tên thiết bị của Windows (`con`, `nul`, `com1`…) không dùng được.
 - `id` là số nguyên 64 bit (không nhận chuỗi). Cột lọc là số nguyên 32 bit, tối đa 60 cột.
-- Tối đa 1024 chiều. Độ giống: tích vô hướng, hoặc cosine khi `normalize=true` (không có khoảng cách Euclid).
-- Mỗi vector kèm được một đoạn văn bản (không kèm JSON); không tìm theo từ khoá.
+- Tối đa 4096 chiều (đủ cho 1536 và 3072). Chỉ mục tốn chừng 1 byte mỗi chiều mỗi vector: 1 triệu vector 3072 chiều
+  cần khoảng 3 GB bộ nhớ card. Tốc độ ở 1536 và 3072 chiều: xem mục 7. Độ giống: tích vô hướng, hoặc cosine khi `normalize=true` (không có khoảng cách Euclid).
+- Mỗi vector kèm được một đoạn văn bản (không kèm JSON). Có tìm theo từ khoá và tìm lai (mục 9a); chưa có cột chữ để lọc
+  (cột lọc chỉ là số nguyên).
 - Thang nén 8 bit chốt ở lô ghi đầu tiên (hoặc đặt `scale` khi tạo). Lô đầu quá ít hoặc không tiêu biểu thì nên đặt tay.
 - Dùng trong cùng một tiến trình Python: nếu nhiều luồng hỏi dồn dập không nghỉ một bộ **đang rỗng**, việc ghi chậm hẳn
   (đo: ghi 100 hàng mất 10 giây với 12 luồng, có card; CPU 1,6 giây) vì câu hỏi trả về tức thì nên các luồng giành nhau
   khoá chung của Python. Bộ đã có dữ liệu thì không bị (ghi 1000 hàng 0,03 giây), nghỉ 1 ms giữa hai câu cũng hết.
   Chưa đo qua cổng mạng.
 - Không chia dữ liệu ra nhiều máy, không tự chuyển sang máy dự phòng khi máy chính hỏng.
-- Tìm bằng cách quét mọi hàng (không có chỉ mục kiểu đồ thị HNSW): thời gian tăng theo số hàng.
+- Mặc định tìm bằng cách quét mọi hàng (không có chỉ mục kiểu đồ thị HNSW): thời gian tăng theo số hàng. Dữ liệu rất
+  lớn thì dùng `probe` / `coarse` ở mục 3 và chấp nhận kết quả gần đúng.
 
 ## 6. Kiểm thử
 
@@ -102,9 +175,10 @@ python -m unittest discover -s tests                    # có card
 $env:SYNVEC_TEST_GPU="none"; python -m unittest discover -s tests   # chỉ CPU
 ```
 
-70 kiểm thử (14/12/2026). Python thường: đạt cả hai chế độ, bỏ qua các mục mô hình thật (có card bỏ qua 5, chỉ CPU
-bỏ qua 7). Chạy đủ cả mô hình thật thì dùng môi trường ở mục 9 và đặt biến `SYNVEC_MODELS` trỏ tới thư mục chứa hai
-mô hình: đạt 70/70. `tests/reference.py` là cách tính độc lập, chậm mà rõ, để đối chiếu. `tests/test_faults.py` giữ lại các lỗi mà phiên kiểm tra độc lập đã tìm ra:
+135 kiểm thử (14/12/2026), đạt trên Windows có card (các mục mô hình thật bị bỏ qua). 16 ca mới ở `tests/test_approx.py`
+(quét mã máy giống NumPy từng bit, `coarse`, `probe`) chưa chạy trong container Linux; bản trước đó (119 ca) đạt trong
+container Linux không card (bỏ qua 9). Lần gần nhất chạy đủ cả mô hình thật thì dùng môi trường ở mục 9 và đặt biến
+`SYNVEC_MODELS` trỏ tới thư mục chứa hai mô hình (lúc đó bộ kiểm thử còn ít ca hơn): đạt 70/70. `tests/reference.py` là cách tính độc lập, chậm mà rõ, để đối chiếu. `tests/test_faults.py` giữ lại các lỗi mà phiên kiểm tra độc lập đã tìm ra:
 
 | Lỗi đã sửa | Trước khi sửa |
 |---|---|
@@ -119,6 +193,8 @@ mô hình: đạt 70/70. `tests/reference.py` là cách tính độc lập, ch�
 | Mở không thành | Không nhả khoá thư mục, mở lại trong cùng tiến trình bị từ chối |
 | Lô rỗng gửi bằng thư viện gọi máy chủ | Lỗi 400 |
 | `normalize` với số rất lớn / rất nhỏ; lô đầu toàn số cực nhỏ | Lưu thành vector toàn 0 hoặc chốt thang hỏng, không báo gì |
+| Trên Linux, gửi thân quá cỡ | Bên gửi bị cắt giữa chừng, không đọc được mã lỗi 413 |
+| Số chiều trên 1040 chạy CPU | Điểm 8 bit bị làm tròn, kết quả có thể lệch cách tính đối chiếu |
 | Bên gọi khai thân dài mà không gửi | Kết nối treo mãi (nay trả 408 sau `socket_timeout_s`) |
 | `refine` là chuỗi `"false"`, `search` nhận nhiều vector | Hiểu thành bật; lặng lẽ bỏ các câu sau |
 
@@ -127,20 +203,78 @@ mô hình: đạt 70/70. `tests/reference.py` là cách tính độc lập, ch�
 Máy: RTX 4070 12 GB (driver 610.88, dùng chung với ứng dụng khác), Windows 11, Python 3.14.5. Dữ liệu: 1 triệu
 vector Cohere × 768 chiều, top 10.
 
+### Đường đi card ↔ máy của một câu tìm và một lần ghi (`python bench_io.py --root <thư mục tạm>`, số thô `results_io.json`)
+
+Mục tiêu: dữ liệu nằm lại trên card, mỗi thao tác chỉ chờ card **một lần**. Đo bằng cách đếm mọi lần chờ card, chép lên, chép xuống (1 triệu vector, 768 chiều, trung vị; card dùng chung với tiến trình khác nên số tuyệt đối nhiễu; băm kết quả `hits_sha` giống từng bit giữa hai bản).
+
+| Thao tác | Trước (lần chờ / chép xuống / thời gian) | Nay |
+|---|---|---|
+| Tìm 1 câu | 4,9 / 110 KB / 8,1 ms | 1 / 13 KB / 4,8 ms |
+| Tìm 1 câu có lọc | 5,2 / 123 KB / 8,3 ms | 1 / 13 KB / 4,0 ms |
+| Tìm gộp 8 câu | 6,5 / 883 KB / 23,8 ms | 1 / 106 KB / 6,8 ms |
+| Ghi 1 hàng | 3 lần chờ / 2,8 ms | 1 / 1,5 ms |
+| Ghi 100 hàng | 3 lần chờ / 5,7 ms | 1 / 5,5 ms |
+
+Cách làm: vector float32 của mỗi đoạn cũng nằm trên card, nên chấm lại điểm chính xác, chọn top-k và lọc đều xảy ra
+trên card; máy chỉ nhận về vài chục hàng đã xếp. Ghi và xoá cập nhật thẳng cột 8 bit, cột lọc và bảng sống trên card
+trong một lượt xếp lệnh. Đổi lại ghi chép lên nhiều byte hơn (100 hàng: 377 KB so với 77 KB) vì kèm cả vector float32.
+Nếu card không đủ chỗ cho vector float32, đoạn đó tự quay về chấm lại trên máy (có ghi log), kết quả vẫn y hệt.
+Chưa làm: ghi/xoá trong lúc đang dọn (compaction) vẫn đi đường cũ; phần chờ còn lại chủ yếu là thời gian quét thật trên card.
+
+### Chia nhóm theo miền, dữ liệu lớn hơn card (`python bench_partition.py --root <thư mục tạm> --rows 400000 --budget-mb 160 --big-budget-mb 3000 --queries 120`, số thô `results_partition.json`)
+
+400.000 vector 768 chiều, 16 miền xen kẽ khi ghi; mỗi câu lọc theo một miền, lệch: 80% vào 2 miền nóng. RTX 4070. Mã 8 bit
+cả bộ chừng 310 MB. Kết quả hai cách (có/không chia nhóm) giống hệt từng bit trong cả hai hạn mức.
+
+| Hạn mức card | Không chia nhóm | Chia nhóm theo miền |
+|---|---|---|
+| 160 MB (không chứa hết) | 118,8 ms (p95 183), đoạn duy nhất không vào card, chép cả bộ lên mỗi câu | **8,6 ms** (p95 19,8), 6/16 đoạn trên card, 15 đoạn bị bỏ qua mỗi câu, 2 lần đổi chỗ |
+| 3000 MB (chứa hết) | 2,0 ms | 2,1 ms (không lợi, không hại) |
+
+Lợi ích là khi dữ liệu lớn hơn card **và** câu hỏi có lọc theo miền; khi cả bộ vừa card thì không đổi. Chưa đo: nhiều
+nghìn miền, miền phân bố đều (khi mọi miền đều "nóng" thì card nhỏ vẫn phải chép tạm), và phần đọc từ SSD nguội.
+
+### Vector dài: 1536 và 3072 chiều (`python bench_dims.py --root <thư mục tạm> --dim 1536`, số thô `results_dims.json`)
+
+1 triệu vector, dữ liệu **giả** (cụm Gauss chuẩn hoá, hạt giống 2026) nên độ đúng chỉ để tham khảo; tốc độ quét không phụ thuộc nội dung. Card dùng chung với ứng dụng khác.
+
+| Số chiều | Chỉ mục 8 bit | Tìm 1 câu (p50) | Tìm gộp 8 câu (mỗi câu) | Độ đúng top-10 | Vector float32 trên card |
+|---|---|---|---|---|---|
+| 768 (Cohere, thật) | 0,7 GB | 4,8 ms | 0,9 ms | 0,984 | đủ |
+| 1536 | 1,4 GB | 7,0 ms | 1,3 ms | 1,000 | đủ |
+| 3072 | 2,9 GB | 32,0 ms | 5,5 ms | 1,000 | chỉ 1/3 đoạn |
+
+Ở 3072 chiều, bản float32 (12 GB) không vừa card nên hai trên ba đoạn chấm lại điểm trên máy; thời gian tìm 1 câu vọt
+lên (32 ms) chủ yếu vì vậy, còn quét 8 bit vẫn nằm trên card. Kết quả không đổi, chỉ chậm hơn. Muốn nhanh hơn ở
+chiều rất dài cần card lớn hơn hoặc ít vector hơn. Ghi nạp: 7.600 hàng/giây ở 1536, 4.300 ở 3072.
+
+**Chấm lại từ ổ SSD, đọc song song.** Vector float32 vốn nằm trong tệp trên ổ và hệ điều hành giữ phần nóng trong RAM.
+Khi một câu hỏi phải chấm lại hơn 16 hàng nằm ngoài card, SynVec đọc các hàng đó cùng lúc bằng 16 luồng (chỉ để hệ
+điều hành nạp vào bộ nhớ đệm, không đổi byte nào) thay vì để từng lỗi trang đọc nối đuôi nhau. Đo 1 triệu vector 3072
+chiều, 3 đoạn, không đoạn nào có float32 trên card: tìm 1 câu 17,0–17,4 → 15,5–16,5 ms (3 lượt xen kẽ tắt/bật; một lần đo
+trước, khi bộ nhớ đệm nguội hơn, được 19–21 → 15 ms), kết quả giống hệt khi tắt. Máy đo có 48 GB RAM nên tệp 12 GB
+gần như nằm sẵn trong bộ nhớ đệm; trên máy ít RAM, ổ nguội, lợi ích dự kiến lớn hơn nhưng chưa đo được. Phần lớn
+thời gian vẫn là quét 8 bit trên card (~12 ms), nên đây là cải thiện nhỏ, không đổi bậc. Chạy lại: `python bench_prefetch.py --root <thư mục tạm>`.
+
 ### Nhiều agent hỏi cùng lúc (`python bench_agents.py --root <thư mục tạm>`, số thô `results_db_agents.json`)
 
 Mỗi agent hỏi liên tục, trộn 9 kiểu lọc. "Có ghi" = đồng thời ghi rồi xoá ~930 hàng/giây. 0 câu trả lời sai so với
-lúc hỏi một mình. Đơn vị câu/giây (trong ngoặc: thời gian chờ giữa, ms).
+lúc hỏi một mình. "Từng câu" = `max_batch` 1, "gộp" = 8. Đơn vị câu/giây (trong ngoặc: thời gian chờ giữa, ms).
+RTX 4070, đo ngày 15/12/2026.
 
 | Agent | Thư viện: từng câu → gộp | Qua mạng: từng câu → gộp | Qua mạng, có ghi: từng câu → gộp |
 |---|---|---|---|
-| 1 | 248 → 224 | 202 → 206 | 145 → 184 |
-| 4 | 251 → 347 | 235 → 346 | 185 → 277 |
-| 8 | 243 → 406 | 232 → 413 | 192 → 334 |
-| 16 | 235 → **510** (67 → 31) | 191 → **511** (80 → 30) | 178 → **377** (89 → 41) |
+| 1 | 401 → 402 | 329 → 325 | 299 → 297 |
+| 4 | 407 → 609 | 400 → 584 | 338 → 502 |
+| 8 | 391 → 974 | 389 → 903 | 311 → 735 |
+| 16 | 389 → **1.435** (41 → 11) | 366 → **1.217** (43 → 13) | 302 → **935** (52 → 16) |
 
-Gộp câu cho khoảng **2–2,7 lần** nhiều câu hơn khi 16 agent cùng hỏi. Một agent thì không đổi (chênh lệch ở dòng
-1 là nhiễu đo). Mỗi ô là một lượt 5 giây trên máy dùng chung, nên coi sai số khoảng ±15%.
+Gộp câu cho khoảng **3–3,7 lần** nhiều câu hơn khi 16 agent cùng hỏi; một agent thì không đổi. Mỗi ô là một lượt
+5 giây trên máy dùng chung, nên coi sai số khoảng ±15%.
+
+Riêng phần cho các lượt chạy gối nhau (cùng `max_batch` 8, thư viện, ba lượt đo xen kẽ cũ/mới, kết quả giống từng
+bit, số thô `results_batch_overlap.json`): 1 agent 282 → 283; 8 agent 799 → 969; 16 agent 1.206 → 1.493; 32 agent
+1.173 → 1.406 câu/giây (tức thêm khoảng 14–24%).
 
 ### Một người dùng (`python bench_db.py`, số thô `results_db.json`, 14/12/2026)
 
@@ -158,6 +292,54 @@ Gộp câu cho khoảng **2–2,7 lần** nhiều câu hơn khi 16 agent cùng h
 Vậy trên card 12 GB, tốc độ vài ms chỉ giữ được khi chỉ mục còn nằm trong card (khoảng 0,8 GB cho 1 triệu vector
 768 chiều). Cách chép lên theo từng câu chỉ để không bị từ chối phục vụ, không phải để chạy nhanh.
 
+### Tìm gần đúng: gom cụm và chỉ mục 1 bit (`python bench_approx.py --root <thư mục tạm> --rows 400000 --queries 60`, số thô `results_approx.json`, 14/12/2026)
+
+400.000 vector 768 chiều, top 10, i5-13600K (20 luồng) và RTX 4070. "Độ đúng" là tỉ lệ top 10 trùng kết quả chính xác.
+Mọi dòng đều được script kiểm: kết quả giống hệt từng bit giữa card, CPU mã máy và NumPy; tìm chính xác không đổi
+sau khi gom cụm.
+
+| Cách tìm (dữ liệu gom 158 cụm) | CPU mã máy | CPU NumPy | Card | Độ đúng |
+|---|---|---|---|---|
+| Chính xác | 43 ms | 374 ms | 116 ms* | 1,0 |
+| `probe=4` | 4,6 ms | 15,5 ms | 3,7 ms | 0,80 |
+| `probe=16` | 10 ms | 49 ms | 13 ms | 0,96 |
+| `probe=64` | 21 ms | 181 ms | 51 ms | 0,998–1,0 |
+
+\* Ở đây card chậm hơn CPU vì 158 đoạn nhỏ, mỗi đoạn một lần gọi; tìm không gom cụm trên một đoạn lớn thì card nhanh hơn.
+Dữ liệu không gom cụm, một đoạn: chính xác 21,5 ms (CPU mã máy, nhanh 12,8 lần so với NumPy 275 ms); `coarse=100`
+8 ms / 0,91; `coarse=500` 10,8 ms / 0,98; `coarse=2000` 22 ms / 0,997 (CPU mã máy). Card giới hạn 300 MB
+vẫn chạy đúng (đoạn không vừa thì chép lên theo nhu cầu), chậm hơn 10–60%.
+Dựng: nạp 16 giây, chỉ mục 1 bit dựng lần đầu 1 giây, gom cụm 10 giây.
+
+### Tìm gần đúng ở 1 triệu vector (`bench_approx.py --rows 1000000 --queries 40`, số thô `results_approx_1m.json`, 14/12/2026)
+
+Cùng máy và cùng cách đo như trên; mọi dòng vẫn giống hệt từng bit giữa card, CPU mã máy và NumPy. 250 cụm.
+
+| Cách tìm | Card (đủ chỗ) | Card chỉ 300 MB | CPU mã máy | Độ đúng |
+|---|---|---|---|---|
+| Không gom cụm, chính xác | **3,2 ms** | 129 ms | 53 ms | 1,0 |
+| Không gom cụm, `coarse=500` | 4,5 ms | 8,5 ms | 22 ms | 0,99 |
+| Gom cụm, chính xác | 159 ms | 286 ms | 92 ms | 1,0 |
+| Gom cụm, `probe=4` | 4,4 ms | 9,6 ms | 5,6 ms | 0,81 |
+| Gom cụm, `probe=16` | 13,6 ms | 26 ms | 10,4 ms | 0,97 |
+| Gom cụm, `probe=64` | 49 ms | 86 ms | 28 ms | 0,998 |
+
+Cần biết: gom cụm chia dữ liệu thành 250 đoạn nhỏ, nên tìm **chính xác** trên card chậm hơn 50 lần (3,2 → 159 ms) vì mỗi
+đoạn tốn vài lần gọi card. Vậy chỉ gom cụm khi định dùng `probe`; cần tìm chính xác nhanh thì đừng gom cụm. Gom cụm
+cũng làm CPU chậm hơn (53 → 92 ms), nhưng nhẹ hơn nhiều so với card.
+**Gộp cụm thành ít đoạn (`groups`)**, cùng dữ liệu, card (độ đúng đo trên 100 câu so với tìm chính xác):
+
+| Cách gom | Chính xác | `probe=4` | `probe=16` | `probe=64` |
+|---|---|---|---|---|
+| 250 đoạn (mặc định) | 181 ms | độ đúng 0,80 | 15,3 ms / 0,97 | 54 ms / 1,0 |
+| `groups=40` | 39 ms | 0,90 | 10,5 ms / 0,985 | 25 ms / 1,0 |
+| `groups=16` | **22 ms** | 0,93 | **8,5 ms / 0,99** | 18 ms / 1,0 |
+
+Trên card, dữ liệu gom cụm nên dùng `groups` chừng 16; bản chạy bench đầy đủ: `results_approx_1m_groups16.json`. Chạy bench đầy đủ (card 12 GB): chính xác 17,7 ms, `probe=16` 6,7 ms / 0,99. Nhưng khi card chật (chỉ 300 MB, đoạn lớn không vừa phải chép tạm) thì chậm hơn: `probe=16` 69 ms so với 26 ms của 250 đoạn nhỏ; chỉ dùng `groups` khi các đoạn lớn nằm vừa card.
+
+Dựng: nạp 42 giây, chỉ mục 1 bit 2,7 giây, gom cụm 18,5 giây. Thử chọn số cụm quét theo khoảng cách tới tâm (thay vì
+số cố định) không tốt hơn: cùng số hàng phải quét thì độ đúng bằng hoặc thấp hơn, nên không đưa vào.
+
 ## 8. So với Milvus, Qdrant, Redis, MongoDB
 
 **Chỉ Redis được đo đối đầu** (`SO_VOI_REDIS.md`). Ba hệ còn lại dưới đây là so tính năng theo tài liệu của họ,
@@ -167,9 +349,10 @@ chưa đo tốc độ.
 |---|---|---|---|---|---|
 | Tìm trên card | Có (quét toàn bộ) | Có (đồ thị và quét) | Không, chỉ dựng chỉ mục | chưa tìm hiểu | chưa tìm hiểu |
 | Chỉ mục đồ thị cho dữ liệu rất lớn | **Không** | Có | Có | Có (đã đo HNSW) | Có |
-| Chia nhiều máy, tự chuyển máy | **Không** | Có | Có | Có (Redis Cluster) | Có (sharding, replica set) |
+| Tìm kèm từ khoá | Có (BM25 + trộn hạng, mục 9a) | Có | Có | Có | Có |
+| Chia nhiều máy, tự chuyển máy | Không (ngoài phạm vi: SynVec nhắm một máy chủ tại biên) | Có | Có | Có (Redis Cluster) | Có (sharding, replica set) |
 | Kiểu dữ liệu kèm theo | **Chỉ cột số nguyên** | Phong phú | Phong phú | Phong phú | Tài liệu đầy đủ |
-| Số chiều tối đa | **1024** | lớn hơn | lớn hơn | lớn hơn | 8192 |
+| Số chiều tối đa | 4096 | lớn hơn | lớn hơn | lớn hơn | 8192 |
 
 Nguồn: [Milvus GPU index](https://milvus.io/docs/gpu-index-overview.md),
 [Qdrant GPU indexing](https://qdrant.tech/documentation/tutorials-operations/gpu-accelerated-hnsw-indexing/),
@@ -177,9 +360,54 @@ Nguồn: [Milvus GPU index](https://milvus.io/docs/gpu-index-overview.md),
 [MongoDB vector type](https://www.mongodb.com/docs/search/index/field-types/vector-type/) (xem 14/12/2026).
 
 **Kết luận thẳng: chưa thay thế được cả bốn.** Hợp với: kho tri thức của agent trên một máy, tới vài triệu vector,
-tối đa 1024 chiều, cần ghi xong thấy ngay, lọc luôn đúng, nhiều agent hỏi cùng lúc. Không hợp khi cần nhiều máy,
-hàng trăm triệu vector, vector trên 1024 chiều (nhiều mô hình nhúng phổ biến dùng 1536 hoặc 3072), hay tìm kèm
-từ khoá.
+tối đa 4096 chiều, cần ghi xong thấy ngay, lọc luôn đúng, nhiều agent hỏi cùng lúc, có tìm kèm từ khoá. Không hợp khi
+cần hàng trăm triệu vector hay vector trên 4096 chiều. Chia nhiều máy không nằm trong mục tiêu (nhắm máy chủ tại biên).
+
+## 9a. Tìm từ khoá và tìm lai (không cần mô hình)
+
+Mỗi văn bản ghi kèm vector được đưa vào chỉ mục chữ của SQLite (FTS5) **cùng giao dịch** với dòng dữ liệu nên không lệch
+nhau; ghi đè, xoá, bản sao máy khác, sao lưu đều đi theo. Tệp tạo trước khi có tính năng này tự dựng chỉ mục ở lần mở đầu.
+
+```python
+col.keyword_search("mùa thu", k=10, flt={"nam": [2010, 2020]}, mode="any")   # "all": phải có đủ mọi từ
+col.hybrid_search(vector, "mùa thu", k=10)       # trộn hạng theo vector và theo từ khoá
+```
+
+Qua mạng: `POST /v1/collections/<tên>/keywords` với `query`, `k`, `filter`, `mode`, `with_text`; gửi thêm `vector` thì thành
+tìm lai (`vector_weight`, `keyword_weight` chỉnh trọng số). Máy chủ có mô hình: `"hybrid": true` tự tạo vector từ chính `query`.
+Thư viện: `client.keyword_search(...)`.
+
+- **Từ khoá** là các đoạn chữ ngăn bởi dấu cách; chữ gõ vào luôn được coi là chữ thường, không phải cú pháp tìm kiếm
+  (`AND`, `*`, ngoặc kép... không gây lỗi). Điểm là BM25, điểm bằng nhau thì id nhỏ trước. Bỏ dấu và hoa/thường theo Unicode,
+  không dùng danh sách từ riêng của ngôn ngữ nào: "HA NOI" khớp "Hà Nội".
+- **Bộ lọc cột** áp dụng đúng như khi tìm vector và luôn đủ kết quả nếu còn hàng thoả (lọc mạnh thì hệ thống tự lấy thêm
+  ứng viên).
+- **Tìm lai** trộn hai bảng xếp hạng bằng RRF: điểm = tổng trọng số / (60 + hạng). Chỉ dùng hạng nên không cần quy đổi điểm cosine
+  với điểm BM25. Mỗi bảng lấy tối đa max(4k, 50) hàng. Kết quả kèm `vector_score` và `keyword_score` (rỗng nếu hàng chỉ có ở
+  một bảng). Hai lần tìm chạy nối tiếp, không cùng một thời điểm tuyệt đối.
+- **Giới hạn đã biết:** (1) chữ viết không có dấu cách (Hán, Nhật, Thái) không tách được từ bên trong, chỉ khớp cả cụm;
+  (2) "đ" không được coi là "d" ("duong" không khớp "đường"; "dương" thì khớp "duong"); (3) không tìm theo gốc từ hay đồng nghĩa;
+  (4) từ gặp ở gần như mọi hàng chậm (bảng dưới), vì phải chấm điểm mọi hàng khớp; (5) tìm từ khoá chạy trên CPU (SQLite),
+  **không** chạy trên card; chỉ phần vector của tìm lai dùng card; (6) bản SQLite không có FTS5 thì báo lỗi rõ khi tìm từ khoá,
+  mọi chức năng khác vẫn chạy.
+- **Chi phí ghi:** ghi 1 hàng gần như không đổi; nạp hàng loạt có văn bản chậm hơn (bảng dưới) vì phải lập chỉ mục chữ.
+
+Đo (`python bench_keyword.py --root <thư mục tạm>`, số thô `results_keyword.json`; 200.000 hàng, 128 chiều, mỗi văn bản 24 từ
+trong bộ 50.000 từ theo phân bố Zipf, hạt giống 2026; RTX 4070 dùng chung; p50 / p95 mili giây):
+
+| Việc | Đo được |
+|---|---|
+| Nạp (lô 10.000) không văn bản / có văn bản | 59.500 / 16.300 hàng mỗi giây |
+| Ghi 1 hàng không văn bản / có văn bản | 1,4 / 1,6 ms |
+| Tìm từ khoá hiếm | 0,18 / 0,5 ms |
+| Tìm từ khoá hiếm có bộ lọc | 0,15 / 0,3 ms |
+| Tìm 1 từ gặp ở phần lớn hàng | 127 / 135 ms |
+| Tìm 3 từ phổ biến (any / all) | 180 / 139 ms |
+| Tìm lai (vector + 1 từ hiếm) | 2,3 / 3,4 ms |
+
+Kiểm thử: `tests/test_keyword.py` (24 ca: thứ hạng, chế độ any/all, bỏ dấu, ghi đè/xoá, lọc phải đủ k dù đầu bảng bị lọc, cú
+pháp lạ, đầu vào sai, id ở biên 64 bit, tệp cũ chưa có chỉ mục, mở lại + ảnh chụp + dọn, thiếu FTS5, ghi đồng thời, qua
+mạng, bản sao).
 
 ## 9. Tìm theo văn bản
 

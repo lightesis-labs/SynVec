@@ -20,13 +20,13 @@
    "max_batch": 1,
    "agents": 1,
    "write": false,
-   "queries": 1243,
-   "qps": 247.7,
+   "queries": 2010,
+   "qps": 401.2,
    "latency_ms": [
-    3.543,
-    7.901,
-    9.148,
-    13.765
+    2.91,
+    3.838,
+    4.658,
+    9.936
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -36,13 +36,13 @@
    "max_batch": 1,
    "agents": 2,
    "write": false,
-   "queries": 1263,
-   "qps": 251.9,
+   "queries": 2127,
+   "qps": 424.7,
    "latency_ms": [
-    7.208,
-    12.588,
-    15.264,
-    20.63
+    4.797,
+    7.794,
+    8.823,
+    9.528
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -52,13 +52,13 @@
    "max_batch": 1,
    "agents": 4,
    "write": false,
-   "queries": 1263,
-   "qps": 251.3,
+   "queries": 2046,
+   "qps": 407.1,
    "latency_ms": [
-    15.374,
-    21.974,
-    26.091,
-    31.156
+    9.938,
+    13.616,
+    14.75,
+    18.851
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -68,13 +68,13 @@
    "max_batch": 1,
    "agents": 8,
    "write": false,
-   "queries": 1226,
-   "qps": 242.8,
+   "queries": 1965,
+   "qps": 391.2,
    "latency_ms": [
-    32.024,
-    42.258,
-    46.935,
-    58.788
+    20.58,
+    26.035,
+    28.51,
+    34.93
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -84,13 +84,13 @@
    "max_batch": 1,
    "agents": 16,
    "write": false,
-   "queries": 1193,
-   "qps": 234.7,
+   "queries": 1964,
+   "qps": 388.6,
    "latency_ms": [
-    66.87,
-    84.382,
-    91.812,
-    95.72
+    41.378,
+    49.236,
+    52.576,
+    55.35
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -100,16 +100,16 @@
    "max_batch": 1,
    "agents": 1,
    "write": true,
-   "queries": 1243,
-   "qps": 248.0,
+   "queries": 1905,
+   "qps": 380.0,
    "latency_ms": [
-    3.517,
-    7.715,
-    10.248,
-    15.594
+    3.015,
+    4.261,
+    6.021,
+    17.77
    ],
    "wrong": 0,
-   "written_rows_s": 938,
+   "written_rows_s": 918,
    "per_scan": 1.0
   },
   {
@@ -117,16 +117,16 @@
    "max_batch": 1,
    "agents": 2,
    "write": true,
-   "queries": 1202,
-   "qps": 239.3,
+   "queries": 2021,
+   "qps": 402.5,
    "latency_ms": [
-    7.592,
-    13.805,
-    17.331,
-    23.79
+    5.077,
+    8.0,
+    9.559,
+    15.412
    ],
    "wrong": 0,
-   "written_rows_s": 936,
+   "written_rows_s": 916,
    "per_scan": 1.0
   },
   {
@@ -134,16 +134,16 @@
    "max_batch": 1,
    "agents": 4,
    "write": true,
-   "queries": 1200,
-   "qps": 238.6,
+   "queries": 1984,
+   "qps": 395.0,
    "latency_ms": [
-    16.28,
-    23.134,
-    27.67,
-    32.505
+    10.159,
+    14.711,
+    16.841,
+    19.915
    ],
    "wrong": 0,
-   "written_rows_s": 934,
+   "written_rows_s": 916,
    "per_scan": 1.0
   },
   {
@@ -151,16 +151,16 @@
    "max_batch": 1,
    "agents": 8,
    "write": true,
-   "queries": 1163,
-   "qps": 230.6,
+   "queries": 1958,
+   "qps": 389.0,
    "latency_ms": [
-    33.68,
-    45.402,
-    49.765,
-    54.047
+    20.244,
+    27.798,
+    31.751,
+    44.678
    ],
    "wrong": 0,
-   "written_rows_s": 932,
+   "written_rows_s": 914,
    "per_scan": 1.0
   },
   {
@@ -168,16 +168,16 @@
    "max_batch": 1,
    "agents": 16,
    "write": true,
-   "queries": 1106,
-   "qps": 218.1,
+   "queries": 1911,
+   "qps": 378.3,
    "latency_ms": [
-    69.39,
-    90.045,
-    233.959,
-    246.689
+    42.814,
+    50.592,
+    53.378,
+    56.076
    ],
    "wrong": 0,
-   "written_rows_s": 927,
+   "written_rows_s": 911,
    "per_scan": 1.0
   },
   {
@@ -185,13 +185,13 @@
    "max_batch": 8,
    "agents": 1,
    "write": false,
-   "queries": 1125,
-   "qps": 224.2,
+   "queries": 2016,
+   "qps": 402.4,
    "latency_ms": [
-    3.74,
-    8.877,
-    13.058,
-    15.689
+    2.931,
+    3.847,
+    4.21,
+    5.78
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -201,80 +201,80 @@
    "max_batch": 8,
    "agents": 2,
    "write": false,
-   "queries": 1340,
-   "qps": 267.3,
+   "queries": 2156,
+   "qps": 429.3,
    "latency_ms": [
-    7.06,
-    12.16,
-    14.811,
-    19.699
+    4.771,
+    7.563,
+    8.571,
+    10.912
    ],
    "wrong": 0,
-   "per_scan": 1.06
+   "per_scan": 1.03
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 4,
    "write": false,
-   "queries": 1739,
-   "qps": 346.5,
+   "queries": 3050,
+   "qps": 609.0,
    "latency_ms": [
-    10.813,
-    18.054,
-    23.356,
-    30.604
+    6.787,
+    8.539,
+    9.348,
+    11.202
    ],
    "wrong": 0,
-   "per_scan": 2.03
+   "per_scan": 1.95
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 8,
    "write": false,
-   "queries": 2037,
-   "qps": 406.0,
+   "queries": 4877,
+   "qps": 973.6,
    "latency_ms": [
-    18.831,
-    29.606,
-    34.522,
-    39.946
+    8.229,
+    10.499,
+    11.546,
+    14.693
    ],
    "wrong": 0,
-   "per_scan": 4.05
+   "per_scan": 4.0
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 16,
    "write": false,
-   "queries": 2569,
-   "qps": 509.8,
+   "queries": 7211,
+   "qps": 1435.4,
    "latency_ms": [
-    30.536,
-    42.597,
-    47.957,
-    55.842
+    10.981,
+    14.849,
+    16.864,
+    24.223
    ],
    "wrong": 0,
-   "per_scan": 7.98
+   "per_scan": 7.96
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 1,
    "write": true,
-   "queries": 1316,
-   "qps": 262.4,
+   "queries": 1918,
+   "qps": 382.8,
    "latency_ms": [
-    3.312,
-    7.111,
-    8.917,
-    12.306
+    2.992,
+    4.225,
+    5.779,
+    10.68
    ],
    "wrong": 0,
-   "written_rows_s": 937,
+   "written_rows_s": 918,
    "per_scan": 1.0
   },
   {
@@ -282,81 +282,81 @@
    "max_batch": 8,
    "agents": 2,
    "write": true,
-   "queries": 1286,
-   "qps": 256.4,
+   "queries": 2077,
+   "qps": 415.1,
    "latency_ms": [
-    7.227,
-    13.244,
-    16.213,
-    19.413
+    4.787,
+    8.059,
+    10.26,
+    36.342
    ],
    "wrong": 0,
-   "written_rows_s": 937,
-   "per_scan": 1.14
+   "written_rows_s": 919,
+   "per_scan": 1.09
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 4,
    "write": true,
-   "queries": 1818,
-   "qps": 362.4,
+   "queries": 3211,
+   "qps": 640.1,
    "latency_ms": [
-    10.413,
-    17.392,
-    20.788,
-    31.176
+    6.216,
+    9.437,
+    11.336,
+    20.67
    ],
    "wrong": 0,
-   "written_rows_s": 937,
-   "per_scan": 2.24
+   "written_rows_s": 917,
+   "per_scan": 2.14
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 8,
    "write": true,
-   "queries": 2050,
-   "qps": 408.5,
+   "queries": 4685,
+   "qps": 931.4,
    "latency_ms": [
-    18.919,
-    29.218,
-    38.03,
-    48.63
+    8.36,
+    12.435,
+    14.903,
+    21.087
    ],
    "wrong": 0,
-   "written_rows_s": 936,
-   "per_scan": 4.81
+   "written_rows_s": 914,
+   "per_scan": 4.08
   },
   {
    "path": "library",
    "max_batch": 8,
    "agents": 16,
    "write": true,
-   "queries": 2241,
-   "qps": 445.3,
+   "queries": 6946,
+   "qps": 1382.9,
    "latency_ms": [
-    34.814,
-    50.234,
-    61.22,
-    66.433
+    11.307,
+    15.781,
+    18.871,
+    26.064
    ],
    "wrong": 0,
-   "written_rows_s": 934,
-   "per_scan": 7.98
+   "written_rows_s": 916,
+   "per_scan": 7.97
   },
   {
    "path": "http",
    "max_batch": 1,
    "agents": 1,
    "write": false,
-   "queries": 1013,
-   "qps": 202.1,
+   "queries": 1649,
+   "qps": 328.7,
    "latency_ms": [
-    4.423,
-    8.943,
-    10.803,
-    15.525
+    3.51,
+    4.458,
+    4.872,
+    8.637
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -366,13 +366,13 @@
    "max_batch": 1,
    "agents": 2,
    "write": false,
-   "queries": 1228,
-   "qps": 244.6,
+   "queries": 2003,
+   "qps": 399.9,
    "latency_ms": [
-    7.456,
-    12.773,
-    15.664,
-    20.845
+    5.076,
+    7.832,
+    9.239,
+    10.857
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -382,13 +382,13 @@
    "max_batch": 1,
    "agents": 4,
    "write": false,
-   "queries": 1183,
-   "qps": 235.4,
+   "queries": 2006,
+   "qps": 399.9,
    "latency_ms": [
-    16.365,
-    23.699,
-    27.446,
-    32.691
+    10.142,
+    13.83,
+    14.76,
+    16.799
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -398,13 +398,13 @@
    "max_batch": 1,
    "agents": 8,
    "write": false,
-   "queries": 1168,
-   "qps": 231.8,
+   "queries": 1952,
+   "qps": 388.5,
    "latency_ms": [
-    33.766,
-    44.674,
-    50.902,
-    55.189
+    20.546,
+    26.304,
+    28.227,
+    40.732
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -414,13 +414,13 @@
    "max_batch": 1,
    "agents": 16,
    "write": false,
-   "queries": 975,
-   "qps": 191.2,
+   "queries": 1850,
+   "qps": 365.9,
    "latency_ms": [
-    80.483,
-    114.746,
-    136.426,
-    161.791
+    43.431,
+    53.827,
+    58.858,
+    68.206
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -430,30 +430,13 @@
    "max_batch": 1,
    "agents": 1,
    "write": true,
-   "queries": 727,
-   "qps": 144.9,
+   "queries": 1497,
+   "qps": 298.5,
    "latency_ms": [
-    6.061,
-    13.532,
-    18.662,
-    26.334
-   ],
-   "wrong": 0,
-   "written_rows_s": 937,
-   "per_scan": 1.0
-  },
-  {
-   "path": "http",
-   "max_batch": 1,
-   "agents": 2,
-   "write": true,
-   "queries": 806,
-   "qps": 160.7,
-   "latency_ms": [
-    11.29,
-    19.873,
-    25.114,
-    30.941
+    3.675,
+    5.665,
+    7.131,
+    14.031
    ],
    "wrong": 0,
    "written_rows_s": 917,
@@ -462,15 +445,49 @@
   {
    "path": "http",
    "max_batch": 1,
+   "agents": 2,
+   "write": true,
+   "queries": 1683,
+   "qps": 336.1,
+   "latency_ms": [
+    5.879,
+    10.424,
+    13.222,
+    17.764
+   ],
+   "wrong": 0,
+   "written_rows_s": 919,
+   "per_scan": 1.0
+  },
+  {
+   "path": "http",
+   "max_batch": 1,
    "agents": 4,
    "write": true,
-   "queries": 931,
-   "qps": 184.8,
+   "queries": 1698,
+   "qps": 338.4,
    "latency_ms": [
-    20.488,
-    31.129,
-    39.288,
-    53.229
+    11.726,
+    17.579,
+    22.232,
+    28.432
+   ],
+   "wrong": 0,
+   "written_rows_s": 917,
+   "per_scan": 1.0
+  },
+  {
+   "path": "http",
+   "max_batch": 1,
+   "agents": 8,
+   "write": true,
+   "queries": 1565,
+   "qps": 310.5,
+   "latency_ms": [
+    25.511,
+    34.806,
+    40.186,
+    50.062
    ],
    "wrong": 0,
    "written_rows_s": 913,
@@ -479,35 +496,18 @@
   {
    "path": "http",
    "max_batch": 1,
-   "agents": 8,
-   "write": true,
-   "queries": 966,
-   "qps": 191.6,
-   "latency_ms": [
-    40.607,
-    52.293,
-    63.366,
-    136.015
-   ],
-   "wrong": 0,
-   "written_rows_s": 932,
-   "per_scan": 1.0
-  },
-  {
-   "path": "http",
-   "max_batch": 1,
    "agents": 16,
    "write": true,
-   "queries": 905,
-   "qps": 178.0,
+   "queries": 1527,
+   "qps": 301.8,
    "latency_ms": [
-    88.736,
-    104.459,
-    132.301,
-    154.538
+    51.54,
+    64.526,
+    150.745,
+    194.203
    ],
    "wrong": 0,
-   "written_rows_s": 924,
+   "written_rows_s": 909,
    "per_scan": 1.0
   },
   {
@@ -515,13 +515,13 @@
    "max_batch": 8,
    "agents": 1,
    "write": false,
-   "queries": 1034,
-   "qps": 206.1,
+   "queries": 1627,
+   "qps": 324.5,
    "latency_ms": [
-    4.303,
-    9.321,
-    11.261,
-    14.799
+    3.519,
+    4.564,
+    5.29,
+    7.584
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -531,13 +531,13 @@
    "max_batch": 8,
    "agents": 2,
    "write": false,
-   "queries": 1218,
-   "qps": 242.6,
+   "queries": 1750,
+   "qps": 349.2,
    "latency_ms": [
-    7.433,
-    13.303,
-    16.566,
-    20.77
+    5.558,
+    9.798,
+    13.399,
+    32.692
    ],
    "wrong": 0,
    "per_scan": 1.0
@@ -547,64 +547,64 @@
    "max_batch": 8,
    "agents": 4,
    "write": false,
-   "queries": 1736,
-   "qps": 345.6,
+   "queries": 2929,
+   "qps": 584.1,
    "latency_ms": [
-    10.829,
-    17.565,
-    21.655,
-    32.333
+    6.892,
+    9.22,
+    10.497,
+    12.485
    ],
    "wrong": 0,
-   "per_scan": 2.0
+   "per_scan": 1.92
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 8,
    "write": false,
-   "queries": 2073,
-   "qps": 412.8,
+   "queries": 4533,
+   "qps": 902.6,
    "latency_ms": [
-    18.653,
-    26.836,
-    30.273,
-    36.105
+    8.673,
+    11.925,
+    14.195,
+    31.692
    ],
    "wrong": 0,
-   "per_scan": 3.99
+   "per_scan": 3.88
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 16,
    "write": false,
-   "queries": 2569,
-   "qps": 511.0,
+   "queries": 6135,
+   "qps": 1216.6,
    "latency_ms": [
-    30.271,
-    44.455,
-    52.659,
-    67.812
+    12.855,
+    17.78,
+    21.611,
+    34.71
    ],
    "wrong": 0,
-   "per_scan": 7.98
+   "per_scan": 7.77
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 1,
    "write": true,
-   "queries": 920,
-   "qps": 183.6,
+   "queries": 1487,
+   "qps": 297.1,
    "latency_ms": [
-    4.871,
-    9.358,
-    12.101,
-    14.685
+    3.731,
+    5.408,
+    7.222,
+    13.529
    ],
    "wrong": 0,
-   "written_rows_s": 938,
+   "written_rows_s": 919,
    "per_scan": 1.0
   },
   {
@@ -612,68 +612,68 @@
    "max_batch": 8,
    "agents": 2,
    "write": true,
-   "queries": 995,
-   "qps": 198.1,
+   "queries": 1707,
+   "qps": 340.7,
    "latency_ms": [
-    9.354,
-    16.247,
-    19.377,
-    25.307
+    5.931,
+    10.043,
+    11.997,
+    15.68
    ],
    "wrong": 0,
-   "written_rows_s": 936,
-   "per_scan": 1.05
+   "written_rows_s": 918,
+   "per_scan": 1.04
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 4,
    "write": true,
-   "queries": 1391,
-   "qps": 276.5,
+   "queries": 2526,
+   "qps": 502.1,
    "latency_ms": [
-    13.792,
-    22.071,
-    27.987,
-    36.269
+    7.855,
+    11.025,
+    12.709,
+    15.764
    ],
    "wrong": 0,
    "written_rows_s": 934,
-   "per_scan": 2.12
+   "per_scan": 1.99
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 8,
    "write": true,
-   "queries": 1680,
-   "qps": 334.2,
+   "queries": 3711,
+   "qps": 734.5,
    "latency_ms": [
-    22.558,
-    35.424,
-    50.22,
-    125.638
+    10.508,
+    15.631,
+    18.971,
+    30.511
    ],
    "wrong": 0,
-   "written_rows_s": 935,
-   "per_scan": 4.39
+   "written_rows_s": 930,
+   "per_scan": 3.91
   },
   {
    "path": "http",
    "max_batch": 8,
    "agents": 16,
    "write": true,
-   "queries": 1897,
-   "qps": 376.8,
+   "queries": 4700,
+   "qps": 935.4,
    "latency_ms": [
-    41.368,
-    54.378,
-    61.246,
-    67.244
+    16.315,
+    22.642,
+    26.025,
+    155.159
    ],
    "wrong": 0,
-   "written_rows_s": 934,
-   "per_scan": 7.97
+   "written_rows_s": 915,
+   "per_scan": 7.81
   }
  ]
 }

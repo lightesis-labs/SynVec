@@ -16,14 +16,22 @@ Mỗi khoá thuộc đúng một dự án; dự án chỉ thấy bộ sưu tập
   write     read + ghi, xoá
   admin     write + tạo/xoá bộ sưu tập, ảnh chụp, dọn, sao lưu
   replicate read + đọc dòng thay đổi (cho máy bản sao)
-max_batch (1-8): số câu hỏi đến cùng lúc được gộp vào một lượt quét card.
+gpu: số thứ tự card NVIDIA, null = chạy CPU, "auto" = card số 0 nếu máy có, không thì CPU.
+max_batch (1-16, mặc định 8): số câu hỏi đến cùng lúc được gộp vào một lượt quét. 16 lợi khi gửi nhiều câu một lần
+hoặc có từ vài chục người hỏi cùng lúc trên card.
 models (tuỳ chọn, cần torch + transformers; xem models.py): tạo vector và xếp hạng lại ngay trên máy chủ. Khi có:
   tạo bộ sưu tập không cần "dim"; upsert nhận "texts" không kèm vector; search nhận "text"/"texts", "rerank",
   "candidates". Không có mô hình vẫn lưu văn bản kèm vector và trả lại được bằng "with_text".
+Tìm từ khoá (không cần mô hình): POST .../keywords {"query": "...", "k", "filter", "mode": "any"|"all", "with_text"};
+  gửi thêm một vector ("vector"/"vector_b64") thì thành tìm lai (trộn thứ hạng vector + từ khoá, "vector_weight",
+  "keyword_weight"); có mô hình thì "hybrid": true tự tạo vector từ chính "query".
+Tìm gần đúng (mặc định tắt), gửi trong thân search/keywords: "coarse": N (xếp sơ bộ bằng chỉ mục 1 bit, chấm lại N
+  hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn).
 socket_timeout_s: kết nối im lặng quá số giây này bị đóng (đang gửi dở thân thì trả 408).
 503 = bộ sưu tập không mở được hoặc chỉ mục đang chờ dựng lại (thử lại). Lỗi 500 khi ghi có thể là dữ liệu đã bền
 nhưng chưa vào chỉ mục: gửi lại cùng id là an toàn.
 Khoá chỉ lưu dạng băm SHA-256; tạo khoá: python -m synvec newkey --config cfg.json --tenant demo --role admin
+Tạo tệp cấu hình đầu tiên kèm khoá quản trị: python -m synvec init --config cfg.json
 """
 import base64
 import hashlib
@@ -53,8 +61,22 @@ def hash_key(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def auto_gpu():
+    """Card số 0 nếu máy có card NVIDIA dùng được, không thì None (chạy CPU, cùng kết quả)."""
+    from . import paths  # noqa: F401
+    from synbit.cuda import CudaError, device_names
+    try:
+        return 0 if device_names() else None
+    except (OSError, CudaError) as e:      # máy không có driver hoặc driver không thấy card
+        K.log("không dùng được card, chạy CPU:", e)
+        return None
+
+
 def load_config(path):
-    return check_config(json.loads(Path(path).read_text(encoding="utf-8")))
+    cfg = check_config(json.loads(Path(path).read_text(encoding="utf-8")))
+    if cfg.get("gpu") == "auto":
+        cfg["gpu"] = auto_gpu()
+    return cfg
 
 
 def check_config(cfg):
@@ -100,6 +122,20 @@ def vectors_from(body, dim):
     if "vector" in body:
         return np.asarray(body["vector"], np.float32)[None]
     return None
+
+
+def bool_flags(body, **defaults):
+    """{tên: giá trị} của các cờ true/false trong thân yêu cầu (thiếu thì lấy mặc định); khác kiểu bool thì từ chối."""
+    flags = {name: body.get(name, default) for name, default in defaults.items()}
+    for name, value in flags.items():
+        if not isinstance(value, bool):
+            raise BadRequest(f"{name} phải là true hoặc false")
+    return flags
+
+
+def approximate(body):
+    """Hai tuỳ chọn tìm gần đúng, người hỏi phải tự gửi (bộ sưu tập kiểm giá trị)."""
+    return {name: body[name] for name in ("coarse", "probe") if name in body}
 
 
 def encode_changes(rows):
@@ -173,7 +209,8 @@ class Api:
                 if dim is None and self.text.embedder is not None:
                     dim = self.text.embedder.dim
                 col = self.db.create(tenant, body.get("name"), dim, body.get("columns", []),
-                                     body.get("normalize", False), body.get("scale"), body.get("segment_rows"))
+                                     body.get("normalize", False), body.get("scale"), body.get("segment_rows"),
+                                     partition_by=body.get("partition_by"))
                 return 201, col.info()
             raise HttpError(405, "phương thức không hỗ trợ")
         try:
@@ -199,22 +236,28 @@ class Api:
             rows = col.changes(since, limit)
             return 200, dict(changes=encode_changes(rows), seq=col.store.seq, meta=dict(
                 dim=col.dim, columns=col.columns, normalize=bool(col.meta.get("normalize")), scale=col.scale,
-                segment_rows=col.seg_rows, lineage=col.meta.get("lineage"), embedder=col.meta.get("embedder")))
+                segment_rows=col.seg_rows, lineage=col.meta.get("lineage"), embedder=col.meta.get("embedder"),
+                partition_by=col.meta.get("partition_by")))
         if method != "POST":
             raise HttpError(405, "phương thức không hỗ trợ")
         if action == "search":
             self.need(role, "read")
-            flags = {name: body.get(name, default)
-                     for name, default in (("refine", True), ("rerank", False), ("with_text", False))}
-            for name, value in flags.items():
-                if not isinstance(value, bool):
-                    raise BadRequest(f"{name} phải là true hoặc false")
+            flags = bool_flags(body, refine=True, rerank=False, with_text=False)
             texts = body["texts"] if "texts" in body else [body["text"]] if "text" in body else None
             results = self.text.search(col, texts, body.get("k", 10), body.get("filter"),
-                                       candidates=body.get("candidates"), vectors=vectors_from(body, col.dim), **flags)
+                                       candidates=body.get("candidates"), vectors=vectors_from(body, col.dim),
+                                       **flags, **approximate(body))
             if any(key in body for key in ("texts", "vectors", "vectors_b64")):
                 return 200, dict(results=results)
             return 200, dict(hits=results[0])
+        if action == "keywords":
+            self.need(role, "read")
+            flags = bool_flags(body, refine=True, with_text=False, hybrid=False)
+            weights = {name: body[name] for name in ("vector_weight", "keyword_weight") if name in body}
+            hits = self.text.keyword_search(col, body.get("query"), body.get("k", 10), body.get("filter"),
+                                            mode=body.get("mode", "any"), vectors=vectors_from(body, col.dim),
+                                            **flags, **weights, **approximate(body))
+            return 200, dict(hits=hits)
         if action == "upsert":
             self.need(role, "write")
             if "rows" in body:
@@ -243,6 +286,9 @@ class Api:
         if action == "compact":
             self.need(role, "admin")
             return 200, col.compact()
+        if action == "cluster":
+            self.need(role, "admin")
+            return 200, col.build_clusters(body.get("clusters"), body.get("groups"))
         if action == "backup":
             self.need(role, "admin")
             if self.backup_dir is None:
@@ -271,13 +317,16 @@ def make_handler(api, max_body, socket_timeout):
             self.wfile.write(data)
 
         def _refuse(self, error, unread):
-            """Trả lỗi trước khi nhận thân, rồi đọc bỏ (tối đa max_body) để bên gửi đọc được mã lỗi, không bị RST."""
+            """Trả lỗi trước khi nhận thân, rồi đọc bỏ phần thân còn lại để bên gửi đọc được mã lỗi.
+
+            Phải đọc bỏ hết: đóng khi còn dữ liệu chưa đọc thì bên gửi bị cắt giữa chừng (broken pipe), mất mã lỗi.
+            Không giữ dữ liệu trong bộ nhớ; chỉ chặn theo tổng thời gian (socket_timeout)."""
             self.close_connection = True
             self._reply(error.status, dict(error=str(error)))
-            unread = min(unread, max_body)
+            deadline = time.monotonic() + socket_timeout
             try:
-                while unread > 0:
-                    chunk = self.rfile.read(min(unread, 1 << 20))
+                while unread > 0 and time.monotonic() < deadline:
+                    chunk = self.rfile.read1(min(unread, 1 << 20))
                     if not chunk:
                         break
                     unread -= len(chunk)
@@ -368,7 +417,7 @@ class Follower(threading.Thread):
             if col is None:
                 col = self.db.create(tenant, name, m["dim"], m["columns"], m["normalize"], m["scale"],
                                      m["segment_rows"], replica_of=f"{self.spec['leader']}/{name}",
-                                     lineage=m["lineage"])
+                                     lineage=m["lineage"], partition_by=m.get("partition_by"))
             elif col.meta.get("lineage") != m["lineage"]:
                 raise BadRequest(f"nguồn của {name} không còn là dữ liệu đã chép (bị tạo lại hoặc khôi phục); "
                                  "xoá bản sao để chép lại từ đầu")
