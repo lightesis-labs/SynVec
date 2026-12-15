@@ -1,6 +1,8 @@
 """Kho bền của một bộ sưu tập: SQLite (WAL, synchronous=FULL). Đây là nguồn sự thật; chỉ mục 8 bit dựng lại được.
 
 Bảng rows giữ trạng thái mới nhất của từng id (vector, cột lọc, văn bản đi kèm nếu có) kèm seq (số thứ tự thay đổi, tăng dần, không lặp).
+Bảng labels giữ số thứ tự của mọi nhãn chữ (cột text/tags lưu số này trong cols); chỉ thêm, ghi cùng giao dịch với
+hàng dùng nó.
 Xoá = bia mộ (deleted=1, vec rỗng) để bản sao ở máy khác cũng thấy lệnh xoá. Nhờ seq, ba việc dùng chung một cách:
   - khôi phục: ảnh chụp ở seq S + mọi hàng có seq > S;
   - chép sang máy khác: máy theo hỏi "các thay đổi sau seq S";
@@ -20,6 +22,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, deleted INTEGER NOT NULL,
                                 vec BLOB, cols BLOB, txt TEXT);
+CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 """
 
 
@@ -109,13 +112,19 @@ class Store:
                 self.db.execute("ROLLBACK")
                 raise
 
-    def write(self, upserts, deletes):
-        """upserts: list (id, vec float32[dim], cols int32[ncols], văn bản|None); deletes: list id.
+    def labels(self):
+        """[(số thứ tự, nhãn)] của mọi nhãn đã ghi."""
+        return self.db.execute("SELECT id, name FROM labels").fetchall()
+
+    def write(self, upserts, deletes, labels=()):
+        """upserts: list (id, vec float32[dim], cols int32[ncols], văn bản|None); deletes: list id; labels: list
+        (số thứ tự, nhãn) mới dùng trong lô.
         Ghi bền rồi trả về (seq của từng upsert, danh sách (id, seq) đã xoá thật)."""
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 seq, seqs, gone = self.seq, [], []
+                self.db.executemany("INSERT OR REPLACE INTO labels VALUES (?, ?)", labels)
                 for rid, vec, cols, txt in upserts:
                     seq += 1
                     self.db.execute("INSERT OR REPLACE INTO rows VALUES (?, ?, 0, ?, ?, ?)",
@@ -138,12 +147,13 @@ class Store:
             self.seq = seq
             return seqs, gone
 
-    def apply(self, changes):
+    def apply(self, changes, labels=()):
         """Bản sao: ghi đúng các thay đổi của máy chủ (giữ nguyên seq).
         changes: list (id, seq, deleted, vec, cols, văn bản)."""
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
+                self.db.executemany("INSERT OR REPLACE INTO labels VALUES (?, ?)", labels)
                 for rid, seq, deleted, vec, cols, txt in changes:
                     if seq <= self.seq:
                         continue

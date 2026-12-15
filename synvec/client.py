@@ -5,6 +5,14 @@
     c.upsert("kb", ids, vectors, columns={"nam": [...], "xa": [...]})
     c.search("kb", vector, k=10, filter={"nam": [2010, 2020]})
 
+Cột chữ, cột nhãn, hết hạn và chương trình điểm:
+    c.create("nho", dim=768, columns=["nam", {"name": "nguoi", "type": "text"}, {"name": "the", "type": "tags"}],
+             ttl=True)
+    c.upsert("nho", ids, vectors, columns={"nguoi": [...], "the": [["a", "b"], ...]}, ttl_s=3600)
+    c.add_if_new("nho", ids, vectors, min_score=0.95, same=["nguoi"])
+    c.set_program("nho", "moi", "def diem(sim: f32, nam: i32) -> f32:\n    return sim + 0.01 * f32(nam - 2000)\n")
+    c.search("nho", vector, k=5, program="moi", group_by="nguoi", exclude_ids=[1, 2])
+
 Máy chủ có mô hình (mục "models") thì làm việc bằng văn bản được:
     c.create("tai-lieu")
     c.upsert("tai-lieu", ids, texts=["đoạn văn 1", "đoạn văn 2"])
@@ -28,6 +36,33 @@ class SynVecError(Exception):
 
 def b64(vectors):
     return base64.b64encode(np.ascontiguousarray(vectors, "<f4").tobytes()).decode()
+
+
+def plain(value):
+    """Số / mảng NumPy (kể cả trong list, dict) -> kiểu Python để ghi JSON."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [plain(x) for x in value]
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    return value
+
+
+def column_value(x):
+    """Giá trị một ô: số nguyên, nhãn chữ, danh sách nhãn hoặc None."""
+    if x is None or isinstance(x, str):
+        return x
+    if isinstance(x, (list, tuple, np.ndarray)):
+        return plain(list(x))
+    return index(x)             # nhận số nguyên NumPy, từ chối số thực thay vì cắt phần lẻ
+
+
+def search_options(options):
+    out = plain(options)
+    if options.get("exclude_ids") is not None:
+        out["exclude_ids"] = [index(i) for i in options["exclude_ids"]]     # nhận cả set
+    return out
 
 
 class Client:
@@ -106,10 +141,12 @@ class Client:
     def health(self):
         return self.call("GET", "/v1/health")
 
-    def create(self, name, dim=None, columns=(), normalize=False, scale=None, segment_rows=None, partition_by=None):
+    def create(self, name, dim=None, columns=(), normalize=False, scale=None, segment_rows=None, partition_by=None,
+               ttl=False):
+        """columns: tên cột số nguyên, hoặc {"name", "type": "text" | "tags"[, "max"]}. ttl: cho ghi kèm hạn sống."""
         return self.call("POST", "/v1/collections", dict(name=name, dim=dim, columns=list(columns),
                                                          normalize=normalize, scale=scale, segment_rows=segment_rows,
-                                                         partition_by=partition_by))
+                                                         partition_by=partition_by, ttl=ttl))
 
     def list(self):
         return self.call("GET", "/v1/collections")["collections"]
@@ -120,25 +157,53 @@ class Client:
     def drop(self, name):
         return self.call("DELETE", self._col(name))
 
-    def upsert(self, name, ids, vectors=None, columns=None, texts=None):
-        """vectors None: máy chủ tạo vector từ texts."""
-        # operator.index: nhận số nguyên NumPy, từ chối số thực thay vì cắt phần lẻ
+    @staticmethod
+    def _rows(ids, vectors, columns, texts, ttl_s):
         body = dict(ids=[index(i) for i in ids])
         if vectors is not None:
             body["vectors_b64"] = b64(vectors)
         if texts is not None:
             body["texts"] = list(texts)
         if columns:
-            body["columns"] = {k: [index(x) for x in v] for k, v in columns.items()}
-        return self.call("POST", self._col(name, "upsert"), body)
+            body["columns"] = {k: [column_value(x) for x in v] for k, v in columns.items()}
+        if ttl_s is not None:
+            body["ttl_s"] = plain(ttl_s)
+        return body
+
+    def upsert(self, name, ids, vectors=None, columns=None, texts=None, ttl_s=None):
+        """vectors None: máy chủ tạo vector từ texts. ttl_s: số giây sống (một số hoặc danh sách)."""
+        return self.call("POST", self._col(name, "upsert"), self._rows(ids, vectors, columns, texts, ttl_s))
+
+    def add_if_new(self, name, ids, vectors=None, min_score=None, columns=None, texts=None, ttl_s=None, filter=None,
+                   same=()):
+        """Chỉ ghi hàng chưa có id đó và chưa có hàng giống (điểm >= min_score) trong các hàng thoả filter và cùng giá
+        trị ở các cột same. Trả {"added": [id], "duplicates": {id: id đã có}, ...}. Gửi lại sau khi đứt kết nối thì
+        hàng đã ghi lần đầu được báo là trùng."""
+        body = dict(self._rows(ids, vectors, columns, texts, ttl_s), min_score=plain(min_score),
+                    filter=plain(filter), same=list(same))
+        out = self.call("POST", self._col(name, "add_if_new"), body)
+        out["duplicates"] = {int(k): v for k, v in out["duplicates"].items()}     # khoá JSON luôn là chuỗi
+        return out
+
+    def set_program(self, name, program, source):
+        """Đăng ký (hoặc thay) một chương trình điểm (quyền admin)."""
+        return self.call("POST", self._col(name, "set_program"), dict(name=program, source=source))
+
+    def drop_program(self, name, program):
+        return self.call("POST", self._col(name, "drop_program"), dict(name=program))
+
+    def programs(self, name):
+        """{tên chương trình: {"source", "args"}}."""
+        return self.call("GET", self._col(name, "programs"))["programs"]
 
     def delete(self, name, ids):
         return self.call("POST", self._col(name, "delete"), dict(ids=[index(i) for i in ids]))
 
     def search(self, name, vector=None, k=10, filter=None, refine=True, text=None, **options):
         """Gửi vector, text, hoặc cả hai (tìm theo vector, xếp hạng lại theo text). options: rerank, candidates,
-        with_text, và hai cách tìm gần đúng coarse (qua chỉ mục 1 bit), probe (chỉ quét vài cụm)."""
-        body = dict(options, k=k, filter=filter, refine=refine)
+        with_text, min_score, group_by, diversity, exclude_ids, program, args, và hai cách tìm gần đúng coarse (qua
+        chỉ mục 1 bit), probe (chỉ quét vài cụm)."""
+        body = dict(search_options(options), k=k, filter=plain(filter), refine=refine)
         if vector is not None:
             body["vector_b64"] = b64(np.asarray(vector, np.float32)[None])
         if text is not None:
@@ -146,7 +211,7 @@ class Client:
         return self.call("POST", self._col(name, "search"), body)["hits"]
 
     def search_many(self, name, vectors=None, k=10, filter=None, refine=True, texts=None, **options):
-        body = dict(options, k=k, filter=filter, refine=refine)
+        body = dict(search_options(options), k=k, filter=plain(filter), refine=refine)
         if vectors is not None:
             body["vectors_b64"] = b64(vectors)
         if texts is not None:
@@ -155,8 +220,9 @@ class Client:
 
     def keyword_search(self, name, query, k=10, filter=None, mode="any", vector=None, **options):
         """Tìm từ khoá trong văn bản đi kèm (mode "any": khớp một từ là đủ; "all": khớp mọi từ). Gửi thêm `vector`
-        thì tìm lai (trộn thứ hạng); options: with_text, vector_weight, keyword_weight, hybrid, refine."""
-        body = dict(options, query=query, k=k, filter=filter, mode=mode)
+        thì tìm lai (trộn thứ hạng); options: with_text, vector_weight, keyword_weight, hybrid, refine,
+        exclude_ids."""
+        body = dict(search_options(options), query=query, k=k, filter=plain(filter), mode=mode)
         if vector is not None:
             body["vector_b64"] = b64(np.asarray(vector, np.float32)[None])
         return self.call("POST", self._col(name, "keywords"), body)["hits"]

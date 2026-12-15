@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from . import native, paths  # noqa: F401  (paths: thêm SynBit vào đường dẫn)
+from . import schema as S
 from synbit import rust_core
 from synbit.backends import Runner
 from synbit.cpu_ref import FAULTS, Fault
@@ -25,7 +26,9 @@ MAX_DIM = 4096
 # số từ (4 chiều int8) mà tổng tích vẫn < 2^24, tức float32 còn cộng chính xác
 EXACT_WORDS = (2 ** 24 - 1) // (4 * 127 ** 2)
 LOWEST = -2147483647         # điểm của hàng bị loại (chết hoặc không thoả bộ lọc)
-FLOOR = -(1 << 27)           # thấp hơn mọi điểm thật (dim * 127^2 < 2^27) và cao hơn LOWEST
+FLOOR = LOWEST + 1           # không điểm thật nào thấp hơn (điểm 8 bit lẫn khoá của chương trình điểm)
+PROGRAM_CHUNK = 1 << 17      # chương trình có vòng lặp: chia nhỏ lượt chạy để card không bị hệ điều hành ngắt
+MAX_RUNNERS = 32             # số chương trình điểm giữ sẵn trên card
 I32_MIN, I32_MAX = -2147483648, 2147483647
 CAP = 2048                   # số ứng viên tối đa card trả về cho một câu trong một đoạn
 SLOTS = 32            # số đoạn xếp lệnh chung một lần chờ card; giữ vùng kết quả ngoài hạn mức ở mức cố định
@@ -175,7 +178,7 @@ SELECT = f"""def select(t: index, gm: i32s, sc: i32s, want: i32s, res: i32s, m: 
         a = lo
         b = hi
         while a < b:
-            mid = a + (b - a + 1) // 2
+            mid = (a | b) - ((a ^ b) >> 1)
             n = 0
             g = lane
             while g < blocks:
@@ -198,7 +201,7 @@ SELECT = f"""def select(t: index, gm: i32s, sc: i32s, want: i32s, res: i32s, m: 
     if total > cap:
         b = hi
         while a < b:
-            mid = a + (b - a + 1) // 2
+            mid = (a | b) - ((a ^ b) >> 1)
 {_count_rows("mid", "            ")}            barrier()
             if total >= c:
                 a = mid
@@ -329,6 +332,78 @@ COPY = """def copy(t: index, src: u32s, dst: u32s, pitch: i32, first: i32, count
 SCATTER = """def scatter(t: index, dst: i32s, at: i32s, val: i32s) -> None:
     dst[at[t]] = val[t]
 """
+# Phần bộ lọc mà biên min-max không diễn tả được (in, not, or): mã hậu tố của schema.compile_filter, chạy cho từng
+# hàng còn điểm. Chồng đúng/sai nằm trong các bit của một số nguyên. Hàng không thoả bị đặt LOWEST tại chỗ.
+FILTER = f"""def keep(t: index, sc: i32s, cols: i32s, code: i32s, offset: i32, pitch: i32, count: i32) -> None:
+    if sc[offset + t] == {LOWEST}:
+        return
+    stack = 0
+    i = 0
+    while i < count:
+        op = code[i]
+        if op == {S.OP_RANGE}:
+            x = cols[code[i + 1] * pitch + t]
+            hit = 0
+            if x >= code[i + 2]:
+                if x <= code[i + 3]:
+                    hit = 1
+            stack = (stack << 1) | hit
+            i += 4
+        elif op == {S.OP_IN}:
+            row = code[i + 1]
+            width = code[i + 2]
+            base = i + 4
+            stop = base + code[i + 3]
+            hit = 0
+            w = 0
+            while w < width:
+                x = cols[(row + w) * pitch + t]
+                lo = base
+                hi = stop
+                while lo < hi:
+                    mid = (lo + hi) >> 1
+                    if code[mid] < x:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                if lo < stop:
+                    if code[lo] == x:
+                        hit = 1
+                w += 1
+            stack = (stack << 1) | hit
+            i = stop
+        elif op == {S.OP_AND}:
+            top = stack & 1
+            stack = (stack >> 1) & (top | -2)
+            i += 1
+        elif op == {S.OP_OR}:
+            top = stack & 1
+            stack = (stack >> 1) | top
+            i += 1
+        elif op == {S.OP_NOT}:
+            stack = stack ^ 1
+            i += 1
+        else:
+            stack = stack << 1
+            if op == {S.OP_TRUE}:
+                stack = stack | 1
+            i += 1
+    if (stack & 1) == 0:
+        sc[offset + t] = {LOWEST}
+"""
+# Điểm f32 của chương trình điểm (đọc nguyên bit) -> khoá int32 cùng thứ tự, để chọn ứng viên bằng đúng các nhân cũ.
+KEYS = f"""def keys(t: index, value: i32s, sc: i32s, offset: i32) -> None:
+    if sc[offset + t] == {LOWEST}:
+        return
+    b = value[t]
+    if (b & 2147483647) > 2139095040:
+        b = {LOWEST}
+    elif b == -2147483647 - 1:
+        b = 0
+    elif b < 0:
+        b = b ^ 2147483647
+    sc[offset + t] = b
+"""
 
 
 def quantize(x, scale):
@@ -385,12 +460,18 @@ def cpu_hamming(bits, used, queries, chunk=4096):
     return out
 
 
-def pick(scores, ids, c):
-    """Mọi vị trí có điểm >= điểm thứ c (bỏ LOWEST), xếp theo (điểm giảm, id tăng)."""
+def best(scores, c):
+    """Mọi vị trí có điểm >= điểm thứ c (bỏ LOWEST), tăng dần."""
     live = np.flatnonzero(scores > LOWEST)
     if len(live) > c:
         thr = np.partition(scores[live], len(live) - c)[len(live) - c]
         live = live[scores[live] >= thr]
+    return live
+
+
+def pick(scores, ids, c):
+    """Như best, xếp theo (điểm giảm, id tăng)."""
+    live = best(scores, c)
     return live[np.lexsort((ids[live], -scores[live].astype(np.int64)))]
 
 
@@ -400,9 +481,8 @@ def cpu_scores(codes, used, qcodes, chunk=4096):
     lib = native.load()
     if lib is None:
         return numpy_scores(codes, used, qcodes, chunk)
-    words, m = codes.shape[0], len(qcodes)
-    packed = np.ascontiguousarray(qcodes.astype(np.int8)).view(np.uint32).reshape(m, words)
-    out = np.empty((m, used), np.int32)
+    packed = pack_codes(qcodes)
+    out = np.empty((len(qcodes), used), np.int32)
     list(_POOL.map(lambda lo: native.scan(lib, codes, packed, out, lo, min(used, lo + chunk), False),
                    range(0, used, chunk)))
     return out
@@ -435,6 +515,31 @@ def numpy_scores(codes, used, qcodes, chunk=4096):
 _POOL = ThreadPoolExecutor(os.cpu_count() or 1, thread_name_prefix="synvec-cpu")   # luồng chỉ tạo khi cần
 
 
+def pack_codes(qcodes):
+    """Mã 8 bit int32[m, 4 * words] -> uint32[m, words], gói như mã của hàng."""
+    return np.ascontiguousarray(qcodes.astype(np.int8)).view(np.uint32).reshape(len(qcodes), qcodes.shape[1] // 4)
+
+
+def cpu_candidates(codes, used, queries, cols, bounds, c, bits=False, drop=None):
+    """Với mỗi câu j: (vị trí, điểm) của mọi hàng thoả bounds[j] có điểm >= điểm thứ c[j], vị trí tăng dần. Đoạn mã
+    máy chấm, lọc và chọn trong một lượt đọc; không có nó thì NumPy dựng mảng điểm rồi chọn, kết quả y hệt.
+    queries: mã 8 bit int32[m, 4 * words]; bits: codes là chỉ mục 1 bit và queries là uint32[m, bwords]; drop: None,
+    hoặc cho mỗi câu None / mảng bool[used] các hàng phải bỏ thêm ngoài bounds."""
+    lib = native.load()
+    if native.can_select(lib):
+        packed = np.ascontiguousarray(queries, np.uint32) if bits else pack_codes(queries)
+        return native.select(lib, codes, packed, used, cols, np.stack(bounds), c, bits, drop, _POOL.map)
+    out = []
+    scores = (cpu_hamming if bits else cpu_scores)(codes, used, queries)
+    for row, limits, most, skip in zip(scores, bounds, c, drop or [None] * len(scores)):
+        cpu_keep(row, cols, used, limits)
+        if skip is not None:
+            row[skip] = LOWEST
+        pos = best(row, most)
+        out.append((pos, row[pos]))
+    return out
+
+
 def cpu_keep(scores, cols, used, bounds):
     """Đặt LOWEST cho hàng không thoả. cols: [ncols, cap] int32; bounds: [ncols, 2]."""
     bad = np.zeros(used, bool)
@@ -458,8 +563,9 @@ class GpuKernels:
         self.score = {w: Runner(gpu, rust_core.compile_source(score_source(w)))
                       for w in WIDTHS if w <= width_for(max_batch)}
         self.hamming = {w: Runner(gpu, rust_core.compile_source(score_source(w, bits=True))) for w in self.score}
-        self.gmax, self.select, self.gather, self.copy, self.scatter = (
-            Runner(gpu, rust_core.compile_source(src)) for src in (GMAX, SELECT, GATHER, COPY, SCATTER))
+        self.gmax, self.select, self.gather, self.copy, self.scatter, self.keep, self.keys = (
+            Runner(gpu, rust_core.compile_source(src)) for src in (GMAX, SELECT, GATHER, COPY, SCATTER, FILTER, KEYS))
+        self.programs = {}                  # khoá chương trình điểm -> Runner, theo thứ tự dùng gần nhất
         self.exact = gpu.load_ptx(EXACT_PTX, "exact")
         # một ô trạng thái chung: xếp nhiều nhân nối nhau rồi chỉ kiểm lỗi một lần
         self.status = gpu.alloc(4)
@@ -469,7 +575,40 @@ class GpuKernels:
         self.bufs, self.sent = {}, {}
 
     def _runners(self):
-        return (*self.score.values(), *self.hamming.values(), self.gmax, self.select, self.gather, self.copy, self.scatter)
+        return (*self.score.values(), *self.hamming.values(), self.gmax, self.select, self.gather, self.copy, self.scatter,
+                self.keep, self.keys, *self.programs.values())
+
+    def program_runner(self, program):
+        """Nhân của một chương trình điểm, nạp một lần; chỉ giữ MAX_RUNNERS chương trình dùng gần nhất."""
+        runner = self.programs.pop(program.key, None)
+        if runner is None:
+            runner = Runner(self.gpu, program.over_scores)
+            runner.status.free()
+            runner.status = self.status
+            if len(self.programs) >= MAX_RUNNERS:
+                old = self.programs.pop(next(iter(self.programs)))
+                old.status = None                   # vùng trạng thái dùng chung, không được giải phóng cùng nhân
+                old.close()
+        self.programs[program.key] = runner
+        return runner
+
+    def _narrow(self, d_out, size, d_cols, ncols, pitch, used, offset, post):
+        """Xếp lệnh cho phần lọc và chấm riêng của một câu sau lượt chấm chung: (mã lọc | None, các hàng bị loại |
+        None, Rank | None)."""
+        code, excluded, rank = post
+        cols = (d_cols, ncols * pitch)
+        if code is not None:
+            buf, count = self._send("code", code)
+            self.keep.launch(used, self._buf("unused", 4 * used), [offset, pitch, count],
+                             [(d_out, size), cols, (buf, count)])
+        if excluded is not None and len(excluded):
+            self.scatter_i32(d_out, size, excluded + offset, np.full(len(excluded), LOWEST, np.int32), wait=False)
+        if rank is not None:
+            tmp = self._buf("program", 4 * used)
+            self.program_runner(rank.program).launch(used, tmp, [offset, pitch, rank.factor, *rank.args],
+                                                     [(d_out, size), cols],
+                                                     chunk=PROGRAM_CHUNK if rank.program.loops else None)
+            self.keys.launch(used, self._buf("unused", 4 * used), [offset], [(tmp, used), (d_out, size)])
 
     def _buf(self, name, nbytes):
         """Vùng nhớ card dùng lại theo tên, chỉ cấp lại khi cần lớn hơn."""
@@ -524,11 +663,11 @@ class GpuKernels:
             return
         self.run(self.scatter, len(at), [], [(dst, size), self._send("at", at), self._send("val", val)], wait=wait)
 
-    def scores(self, d_codes, d_cols, pitch, used, qcodes, bounds, d_out=None, wait=True, bits=False):
+    def scores(self, d_codes, d_cols, pitch, used, qcodes, bounds, d_out=None, wait=True, bits=False, posts=None):
         """Điểm int8 + lọc cho `used` hàng đầu của m câu trong một lượt quét, để lại trên card ở d_out (mặc định:
         vùng chung), câu j bắt đầu ở ô j * pitch. qcodes: int32[m, 4 * words] (mỗi chiều một số); bounds: m bộ
         [ncols, 2]. wait=False: chỉ xếp lệnh, lỗi kiểm ở finish(). bits: d_codes là chỉ mục 1 bit và qcodes là
-        uint32[m, bwords]."""
+        uint32[m, bwords]. posts: với mỗi câu, None hoặc phần lọc / chấm riêng của nó (xem _narrow)."""
         if bits:
             packed = np.ascontiguousarray(qcodes, np.uint32).view(np.int32)
         else:
@@ -545,6 +684,9 @@ class GpuKernels:
         (self.hamming if bits else self.score)[w].launch(used, d_out, [words, pitch, ncols],
                              [(d_codes, words * pitch), queries, (d_out, (w - 1) * pitch + used),
                               (d_cols, ncols * pitch), self._send("bounds", bounds)])
+        for j, post in enumerate(posts or ()):
+            if post is not None:
+                self._narrow(d_out, (w - 1) * pitch + used, d_cols, ncols, pitch, used, j * pitch, post)
         if wait:
             self.finish()
         return Scan(d_out, pitch, used, m)
@@ -630,6 +772,7 @@ class GpuKernels:
     def close(self):
         for r in self._runners():
             r.close()
+        self.programs = {}
         self.gpu.unload(self.exact)
         self.status.free()
         for buf in self.bufs.values():

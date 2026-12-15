@@ -5,18 +5,21 @@
   python -m synvec newkey  --config cfg.json --tenant demo --role admin     (in khoá một lần, chỉ lưu băm)
   python -m synvec backup  --config cfg.json --tenant demo --name kb --dest D:/bk/kb-1   (máy chủ phải tắt)
   python -m synvec restore --config cfg.json --tenant demo --name kb --src D:/bk/kb-1    (máy chủ phải tắt)
+  python -m synvec newkey  --config cfg.json --role metrics  (khoá người vận hành, chỉ đọc /metrics của mọi dự án)
   python -m synvec build-native                              (tuỳ chọn: quét trên CPU nhanh hơn, cần rustc)
+  python -m synvec mcp     --url http://127.0.0.1:7700       (máy chủ MCP cho công cụ AI; khoá ở SYNVEC_KEY)
 Khi máy chủ đang chạy, sao lưu qua mạng: POST /v1/collections/<tên>/backup (quyền admin).
 """
 import argparse
 import io
 import json
 import secrets
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
-from . import native
+from . import mcp_server, native
 from .collection import BadRequest
 from .server import ROLES, check_config, hash_key, load_config, open_database, serve
 
@@ -36,10 +39,22 @@ def save_config(path, cfg):
 
 
 def add_key(cfg, tenant, role):
-    """Thêm một khoá mới vào cấu hình; trả khoá (cấu hình chỉ giữ bản băm)."""
+    """Thêm một khoá mới vào cấu hình; trả khoá (cấu hình chỉ giữ bản băm). Quyền metrics không thuộc dự án nào."""
     key = secrets.token_urlsafe(32)
-    cfg.setdefault("tenants", {}).setdefault(tenant, {}).setdefault("keys", {})[hash_key(key)] = role
+    if role == "metrics":
+        cfg.setdefault("metrics_keys", []).append(hash_key(key))
+    else:
+        cfg.setdefault("tenants", {}).setdefault(tenant, {}).setdefault("keys", {})[hash_key(key)] = role
     return key
+
+
+def stop_on_sigterm():
+    """`docker stop` và trình quản lý dịch vụ gửi SIGTERM; tiến trình số 1 trong container bỏ qua tín hiệu không có
+    hàm xử lý. Ném SystemExit để đóng cơ sở dữ liệu đàng hoàng."""
+    def stop(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 def init(a):
@@ -56,6 +71,10 @@ def init(a):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["mcp"]:                 # MCP tự đọc tham số và giữ đầu ra chuẩn cho giao thức
+        mcp_server.main(argv[1:])
+        return
     utf8_output()
     ap = argparse.ArgumentParser(prog="synvec")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -66,12 +85,13 @@ def main(argv=None):
     first.add_argument("--port", type=int, default=7700)
     first.add_argument("--tenant", default="default")
     sub.add_parser("build-native", help="dịch đoạn mã máy quét trên CPU (cần rustc)")
+    sub.add_parser("mcp", help="máy chủ MCP (stdio) cho công cụ AI; xem `synvec mcp --help`")
     for name in ("serve", "newkey", "backup", "restore"):
         p = sub.add_parser(name)
         p.add_argument("--config", required=True)
         if name == "newkey":
-            p.add_argument("--tenant", required=True)
-            p.add_argument("--role", required=True, choices=sorted(ROLES))
+            p.add_argument("--tenant", help="bắt buộc, trừ --role metrics")
+            p.add_argument("--role", required=True, choices=sorted([*ROLES, "metrics"]))
         if name in ("backup", "restore"):
             p.add_argument("--tenant", required=True)
             p.add_argument("--name", required=True)
@@ -88,6 +108,8 @@ def main(argv=None):
             sys.exit(f"lỗi: {e}")
         return
     if a.cmd == "newkey":
+        if (a.tenant is None) != (a.role == "metrics"):
+            ap.error("--role metrics không nhận --tenant; các quyền khác bắt buộc có --tenant")
         path = Path(a.config)
         cfg = json.loads(path.read_text(encoding="utf-8"))
         key = add_key(cfg, a.tenant, a.role)
@@ -99,8 +121,9 @@ def main(argv=None):
     if a.cmd == "serve":
         def ready(httpd, db, followers):
             host, port = httpd.server_address[:2]
-            print(f"SynVec đang nghe http://{host}:{port}  gpu={db.gpu.name if db.gpu else 'không (CPU)'}  "
+            print(f"SynVec đang nghe {httpd.scheme}://{host}:{port}  gpu={db.gpu.name if db.gpu else 'không (CPU)'}  "
                   f"bộ sưu tập={len(db.cols)}  bản sao theo={len(followers)}", flush=True)
+        stop_on_sigterm()
         serve(cfg, ready)
         return
     try:

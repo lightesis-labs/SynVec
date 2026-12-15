@@ -6,7 +6,7 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      # Chỉ máy này gọi được; đặt SYNVEC_BIND=0.0.0.0 để mở ra mạng (nhớ đặt sau cổng HTTPS).
+      # Chỉ máy này gọi được; đặt SYNVEC_BIND=0.0.0.0 để mở ra mạng (nhớ bật HTTPS: "tls_cert"/"tls_key" trong /data/cfg.json, hoặc đặt sau proxy).
       - "${SYNVEC_BIND:-127.0.0.1}:${SYNVEC_PORT:-7700}:7700"
     volumes:
       - data:/data

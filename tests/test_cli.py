@@ -68,5 +68,17 @@ class Cli(unittest.TestCase):
             self.assertIsNone(load_config(self.config)["gpu"])
 
 
+    def test_metrics_key_belongs_to_no_project(self):
+        run("init", "--config", str(self.config))
+        key = run("newkey", "--config", str(self.config), "--role", "metrics").strip()
+        cfg = load_config(self.config)
+        self.assertEqual(cfg["metrics_keys"], [hash_key(key)])
+        self.assertEqual(list(cfg["tenants"]), ["default"])
+        before = self.config.read_text(encoding="utf-8")
+        for argv in (["--role", "read"], ["--role", "metrics", "--tenant", "default"]):
+            with self.subTest(argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                run("newkey", "--config", str(self.config), *argv)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), before)
+
 if __name__ == "__main__":
     unittest.main()

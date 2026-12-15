@@ -1,0 +1,940 @@
+{
+  "windows rows=1000 gpu=none": {
+    "method": "máy chủ ở tiến trình riêng; người hỏi keep-alive ở nhiều tiến trình; lượt đo xen kẽ, lấy trung vị; k=10, vector ngẫu nhiên chuẩn hoá",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.5",
+    "numpy": "2.5.4",
+    "cpus": 20,
+    "gpu": null,
+    "rows": 1000,
+    "dim": 768,
+    "seconds": 4.0,
+    "rounds": 3,
+    "client_processes": 8,
+    "at": "2026-12-15 12:02",
+    "runs": [
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 1,
+        "qps": 4479.25,
+        "p50_ms": 0.221,
+        "p99_ms": 0.352,
+        "qps_rounds": [
+          4302,
+          4575,
+          4479
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 1,
+        "qps": 3328.0,
+        "p50_ms": 0.299,
+        "p99_ms": 0.459,
+        "qps_rounds": [
+          3243,
+          3531,
+          3328
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 16,
+        "qps": 10735.0,
+        "p50_ms": 1.235,
+        "p99_ms": 5.144,
+        "qps_rounds": [
+          10735,
+          10590,
+          10846
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 16,
+        "qps": 5882.0,
+        "p50_ms": 2.475,
+        "p99_ms": 7.665,
+        "qps_rounds": [
+          6040,
+          5806,
+          5882
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 64,
+        "qps": 8767.5,
+        "p50_ms": 5.874,
+        "p99_ms": 28.561,
+        "qps_rounds": [
+          8456,
+          8768,
+          8772
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 64,
+        "qps": 5421.75,
+        "p50_ms": 10.765,
+        "p99_ms": 32.081,
+        "qps_rounds": [
+          5422,
+          5476,
+          4559
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 1,
+        "qps": 245.0,
+        "p50_ms": 3.951,
+        "p99_ms": 6.115,
+        "qps_rounds": [
+          207,
+          250,
+          245
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 1,
+        "qps": 251.75,
+        "p50_ms": 3.836,
+        "p99_ms": 6.158,
+        "qps_rounds": [
+          202,
+          252,
+          252
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 16,
+        "qps": 320.25,
+        "p50_ms": 48.537,
+        "p99_ms": 75.773,
+        "qps_rounds": [
+          356,
+          320,
+          278
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 16,
+        "qps": 316.0,
+        "p50_ms": 50.356,
+        "p99_ms": 89.571,
+        "qps_rounds": [
+          316,
+          330,
+          274
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 64,
+        "qps": 342.25,
+        "p50_ms": 194.459,
+        "p99_ms": 240.616,
+        "qps_rounds": [
+          342,
+          346,
+          336
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 64,
+        "qps": 356.25,
+        "p50_ms": 179.744,
+        "p99_ms": 219.867,
+        "qps_rounds": [
+          354,
+          382,
+          356
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 253.75,
+        "p50_ms": 3.767,
+        "p99_ms": 6.468,
+        "qps_rounds": [
+          270,
+          254,
+          253
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 226.5,
+        "p50_ms": 4.196,
+        "p99_ms": 7.759,
+        "qps_rounds": [
+          226,
+          228,
+          218
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 318.25,
+        "p50_ms": 49.775,
+        "p99_ms": 77.357,
+        "qps_rounds": [
+          330,
+          180,
+          318
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 336.25,
+        "p50_ms": 46.441,
+        "p99_ms": 73.454,
+        "qps_rounds": [
+          336,
+          280,
+          340
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 330.25,
+        "p50_ms": 196.319,
+        "p99_ms": 244.631,
+        "qps_rounds": [
+          344,
+          324,
+          330
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 344.25,
+        "p50_ms": 189.191,
+        "p99_ms": 237.653,
+        "qps_rounds": [
+          352,
+          344,
+          312
+        ]
+      }
+    ]
+  },
+  "windows rows=1000 gpu=0": {
+    "method": "máy chủ ở tiến trình riêng; người hỏi keep-alive ở nhiều tiến trình; lượt đo xen kẽ, lấy trung vị; k=10, vector ngẫu nhiên chuẩn hoá",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.5",
+    "numpy": "2.5.4",
+    "cpus": 20,
+    "gpu": "NVIDIA GeForce RTX 4070, 610.88",
+    "rows": 1000,
+    "dim": 768,
+    "seconds": 4.0,
+    "rounds": 3,
+    "client_processes": 8,
+    "at": "2026-12-15 12:08",
+    "runs": [
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 1,
+        "qps": 4459.0,
+        "p50_ms": 0.218,
+        "p99_ms": 0.364,
+        "qps_rounds": [
+          4459,
+          4609,
+          4342
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 1,
+        "qps": 3449.5,
+        "p50_ms": 0.28,
+        "p99_ms": 0.464,
+        "qps_rounds": [
+          3450,
+          3509,
+          3307
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 16,
+        "qps": 10822.0,
+        "p50_ms": 1.175,
+        "p99_ms": 5.859,
+        "qps_rounds": [
+          10866,
+          10361,
+          10822
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 16,
+        "qps": 5854.75,
+        "p50_ms": 2.312,
+        "p99_ms": 9.273,
+        "qps_rounds": [
+          5643,
+          5898,
+          5855
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 64,
+        "qps": 10632.0,
+        "p50_ms": 4.745,
+        "p99_ms": 23.136,
+        "qps_rounds": [
+          11020,
+          10632,
+          9347
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 64,
+        "qps": 5919.75,
+        "p50_ms": 9.613,
+        "p99_ms": 32.167,
+        "qps_rounds": [
+          6126,
+          5920,
+          5358
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 1,
+        "qps": 497.25,
+        "p50_ms": 1.801,
+        "p99_ms": 4.092,
+        "qps_rounds": [
+          258,
+          508,
+          497
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 1,
+        "qps": 417.5,
+        "p50_ms": 2.098,
+        "p99_ms": 6.147,
+        "qps_rounds": [
+          362,
+          424,
+          418
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 16,
+        "qps": 1248.5,
+        "p50_ms": 12.491,
+        "p99_ms": 20.285,
+        "qps_rounds": [
+          1248,
+          1296,
+          1164
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 16,
+        "qps": 1180.0,
+        "p50_ms": 13.323,
+        "p99_ms": 21.594,
+        "qps_rounds": [
+          1218,
+          1180,
+          1056
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 64,
+        "qps": 921.75,
+        "p50_ms": 68.574,
+        "p99_ms": 99.339,
+        "qps_rounds": [
+          938,
+          821,
+          922
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 64,
+        "qps": 783.25,
+        "p50_ms": 84.182,
+        "p99_ms": 113.544,
+        "qps_rounds": [
+          794,
+          748,
+          783
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 310.5,
+        "p50_ms": 2.894,
+        "p99_ms": 7.067,
+        "qps_rounds": [
+          310,
+          328,
+          285
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 322.25,
+        "p50_ms": 2.849,
+        "p99_ms": 6.548,
+        "qps_rounds": [
+          322,
+          322,
+          220
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 917.0,
+        "p50_ms": 17.266,
+        "p99_ms": 26.294,
+        "qps_rounds": [
+          856,
+          925,
+          917
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 814.0,
+        "p50_ms": 19.213,
+        "p99_ms": 31.379,
+        "qps_rounds": [
+          894,
+          798,
+          814
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 764.0,
+        "p50_ms": 83.831,
+        "p99_ms": 111.129,
+        "qps_rounds": [
+          808,
+          722,
+          764
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 774.5,
+        "p50_ms": 82.559,
+        "p99_ms": 112.173,
+        "qps_rounds": [
+          774,
+          784,
+          751
+        ]
+      }
+    ]
+  },
+  "linux-docker rows=1000 gpu=None": {
+    "method": "máy chủ ở tiến trình riêng; người hỏi keep-alive ở nhiều tiến trình; lượt đo xen kẽ, lấy trung vị; k=10, vector ngẫu nhiên chuẩn hoá",
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "cpus": 16,
+    "gpu": null,
+    "rows": 1000,
+    "dim": 768,
+    "seconds": 4.0,
+    "rounds": 3,
+    "client_processes": 8,
+    "at": "2026-12-15 05:14",
+    "runs": [
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 1,
+        "qps": 4886.25,
+        "p50_ms": 0.201,
+        "p99_ms": 0.373,
+        "qps_rounds": [
+          6334,
+          4672,
+          4886
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 1,
+        "qps": 22.5,
+        "p50_ms": 44.017,
+        "p99_ms": 48.657,
+        "qps_rounds": [
+          22,
+          22,
+          22
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 16,
+        "qps": 6836.5,
+        "p50_ms": 2.019,
+        "p99_ms": 7.369,
+        "qps_rounds": [
+          7696,
+          6429,
+          6836
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 16,
+        "qps": 363.0,
+        "p50_ms": 44.011,
+        "p99_ms": 48.173,
+        "qps_rounds": [
+          363,
+          363,
+          363
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 64,
+        "qps": 7126.25,
+        "p50_ms": 7.375,
+        "p99_ms": 33.599,
+        "qps_rounds": [
+          7126,
+          6384,
+          8227
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "health",
+        "clients": 64,
+        "qps": 1446.75,
+        "p50_ms": 44.022,
+        "p99_ms": 51.433,
+        "qps_rounds": [
+          1446,
+          1447,
+          1450
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 1,
+        "qps": 183.75,
+        "p50_ms": 5.26,
+        "p99_ms": 9.264,
+        "qps_rounds": [
+          184,
+          165,
+          187
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 1,
+        "qps": 21.0,
+        "p50_ms": 48.016,
+        "p99_ms": 52.077,
+        "qps_rounds": [
+          21,
+          20,
+          21
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 16,
+        "qps": 210.25,
+        "p50_ms": 76.823,
+        "p99_ms": 92.64,
+        "qps_rounds": [
+          210,
+          212,
+          206
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 16,
+        "qps": 210.0,
+        "p50_ms": 76.001,
+        "p99_ms": 123.729,
+        "qps_rounds": [
+          210,
+          196,
+          218
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 64,
+        "qps": 212.25,
+        "p50_ms": 324.258,
+        "p99_ms": 405.724,
+        "qps_rounds": [
+          220,
+          212,
+          186
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 64,
+        "qps": 216.25,
+        "p50_ms": 315.973,
+        "p99_ms": 353.971,
+        "qps_rounds": [
+          220,
+          216,
+          174
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 221.25,
+        "p50_ms": 4.41,
+        "p99_ms": 6.249,
+        "qps_rounds": [
+          210,
+          221,
+          226
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 21.0,
+        "p50_ms": 47.999,
+        "p99_ms": 52.011,
+        "qps_rounds": [
+          21,
+          21,
+          21
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 200.0,
+        "p50_ms": 79.629,
+        "p99_ms": 113.037,
+        "qps_rounds": [
+          206,
+          184,
+          200
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 183.25,
+        "p50_ms": 87.917,
+        "p99_ms": 124.035,
+        "qps_rounds": [
+          183,
+          167,
+          204
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 168.25,
+        "p50_ms": 411.133,
+        "p99_ms": 476.793,
+        "qps_rounds": [
+          168,
+          166,
+          170
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 64,
+        "qps": 166.25,
+        "p50_ms": 403.901,
+        "p99_ms": 500.006,
+        "qps_rounds": [
+          166,
+          160,
+          168
+        ]
+      }
+    ]
+  },
+  "windows_gpu_200k_768_after_wiring": {
+    "method": "máy chủ ở tiến trình riêng; người hỏi keep-alive ở nhiều tiến trình; lượt đo xen kẽ, lấy trung vị; k=10, vector ngẫu nhiên chuẩn hoá",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.5",
+    "numpy": "2.5.4",
+    "cpus": 20,
+    "gpu": "NVIDIA GeForce RTX 4070, 610.88",
+    "rows": 200000,
+    "dim": 768,
+    "seconds": 4.0,
+    "rounds": 3,
+    "client_processes": 4,
+    "at": "2026-12-15 12:58",
+    "runs": [
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 1,
+        "qps": 397.5,
+        "p50_ms": 2.32,
+        "p99_ms": 5.175,
+        "qps_rounds": [
+          397,
+          398,
+          399
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 1,
+        "qps": 402.25,
+        "p50_ms": 2.345,
+        "p99_ms": 6.188,
+        "qps_rounds": [
+          395,
+          402,
+          411
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 16,
+        "qps": 1261.75,
+        "p50_ms": 12.324,
+        "p99_ms": 21.508,
+        "qps_rounds": [
+          1262,
+          1293,
+          1260
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search",
+        "clients": 16,
+        "qps": 1212.25,
+        "p50_ms": 12.866,
+        "p99_ms": 23.284,
+        "qps_rounds": [
+          1194,
+          1212,
+          1257
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 378.0,
+        "p50_ms": 2.437,
+        "p99_ms": 5.457,
+        "qps_rounds": [
+          378,
+          371,
+          380
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 1,
+        "qps": 340.75,
+        "p50_ms": 2.575,
+        "p99_ms": 9.402,
+        "qps_rounds": [
+          139,
+          341,
+          389
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 933.0,
+        "p50_ms": 16.753,
+        "p99_ms": 29.279,
+        "qps_rounds": [
+          933,
+          1069,
+          924
+        ]
+      },
+      {
+        "server": "baseline",
+        "workload": "search_json",
+        "clients": 16,
+        "qps": 1042.0,
+        "p50_ms": 15.016,
+        "p99_ms": 24.627,
+        "qps_rounds": [
+          1069,
+          940,
+          1042
+        ]
+      }
+    ]
+  },
+  "windows_cpu_1000_https": {
+    "method": "máy chủ ở tiến trình riêng; người hỏi keep-alive ở nhiều tiến trình; lượt đo xen kẽ, lấy trung vị; k=10, vector ngẫu nhiên chuẩn hoá",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.5",
+    "numpy": "2.5.4",
+    "cpus": 20,
+    "gpu": null,
+    "rows": 1000,
+    "dim": 768,
+    "seconds": 4.0,
+    "rounds": 3,
+    "client_processes": 4,
+    "at": "2026-12-15 13:00",
+    "runs": [
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 1,
+        "qps": 4578.0,
+        "p50_ms": 0.219,
+        "p99_ms": 0.385,
+        "qps_rounds": [
+          5060,
+          4578,
+          4546
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "health",
+        "clients": 16,
+        "qps": 10147.25,
+        "p50_ms": 1.115,
+        "p99_ms": 9.933,
+        "qps_rounds": [
+          10386,
+          10147,
+          10138
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 1,
+        "qps": 365.0,
+        "p50_ms": 2.605,
+        "p99_ms": 4.332,
+        "qps_rounds": [
+          365,
+          365,
+          386
+        ]
+      },
+      {
+        "server": "new",
+        "workload": "search",
+        "clients": 16,
+        "qps": 408.25,
+        "p50_ms": 38.251,
+        "p99_ms": 62.731,
+        "qps_rounds": [
+          408,
+          441,
+          360
+        ]
+      }
+    ]
+  }
+}

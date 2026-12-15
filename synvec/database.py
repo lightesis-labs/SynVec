@@ -11,6 +11,7 @@ tên đó, được dọn ở lần mở sau.
 Một bộ sưu tập không mở được chỉ làm hỏng chính nó: máy chủ vẫn chạy, bộ đó báo lỗi cho tới khi xoá.
 """
 import ctypes as C
+import math
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from . import kernels as K
+from . import schema as S
 from .collection import BadRequest, Collection, Unavailable, _fsync, check_scale, is_int, replace_file
 from .lockfile import FolderLock
 from .store import Store
@@ -51,14 +53,29 @@ def check_segment_rows(n):
     return int(n)
 
 
+def _dropped(ask, seg, used):
+    """bool[used] các hàng câu này phải bỏ ngoài bounds (phần lọc còn lại, id bị loại trừ); None nếu không có."""
+    skip = ask.skip.get(id(seg))
+    if ask.residual is None and skip is None:
+        return None
+    out = np.zeros(used, bool) if ask.residual is None else ~S.mask(ask.residual, seg.cols[:, :used])
+    if skip is not None:
+        out[skip] = True
+    return out
+
+
 class Database:
     def __init__(self, root, gpu=0, gpu_budget_bytes=None, segment_rows=1 << 20, snapshot_every_s=60.0,
-                 compact_ratio=0.3, keep_warm_ms=0, max_batch=K.DEFAULT_BATCH):
-        """max_batch: số câu hỏi đến cùng lúc được gộp vào một lượt quét (1 = xử lý từng câu, tối đa 16). Mỗi đoạn nằm
+                 compact_ratio=0.3, keep_warm_ms=5.0, max_batch=K.DEFAULT_BATCH, keep_warm_idle_s=10.0):
+        """keep_warm_ms: trong keep_warm_idle_s giây sau câu hỏi gần nhất, cứ từng này mili giây gọi card một lần để nó
+        không hạ xung nhịp (câu hỏi thưa khỏi trễ); hết cửa sổ đó thì để card nghỉ. 0: tắt.
+        max_batch: số câu hỏi đến cùng lúc được gộp vào một lượt quét (1 = xử lý từng câu, tối đa 16). Mỗi đoạn nằm
         trên card giữ sẵn 4 byte điểm cho mỗi hàng và mỗi câu trong lượt (lượt được làm tròn lên 1, 2, 4, 8, 16)."""
         if not is_int(max_batch) or not 1 <= max_batch <= K.WIDTHS[-1]:
             raise BadRequest(f"max_batch phải là số nguyên từ 1 đến {K.WIDTHS[-1]}")
         self.max_batch = int(max_batch)
+        self.keep_warm_idle_s = float(keep_warm_idle_s)
+        self.last_query = -math.inf
         self.segment_rows = check_segment_rows(segment_rows)
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -181,28 +198,25 @@ class Database:
         return col
 
     def create(self, tenant, name, dim, columns=(), normalize=False, scale=None, segment_rows=None, replica_of=None,
-               lineage=None, partition_by=None):
-        """lineage: mã nhận dạng dòng dữ liệu; bản sao giữ mã của nguồn để phát hiện nguồn bị tạo lại/khôi phục.
-        partition_by: tên một cột; các hàng cùng giá trị cột đó nằm chung đoạn để câu hỏi có lọc theo cột bỏ qua cả đoạn
+               lineage=None, partition_by=None, ttl=False):
+        """columns: tên cột số, hoặc {"name": ..., "type": "text" | "tags"[, "max": M]} (xem schema.py). ttl=True: mỗi
+        hàng ghi được kèm số giây sống (ttl_s), quá hạn thì không còn tìm thấy.
+        lineage: mã nhận dạng dòng dữ liệu; bản sao giữ mã của nguồn để phát hiện nguồn bị tạo lại/khôi phục.
+        partition_by: tên một cột số hoặc cột chữ; các hàng cùng giá trị cột đó nằm chung đoạn để câu hỏi có lọc theo cột bỏ qua cả đoạn
         (kết quả không đổi, chỉ nhanh hơn). Không đổi được sau khi tạo."""
         check_name("dự án", tenant)
         check_name("bộ sưu tập", name)
-        if not isinstance(columns, (list, tuple)):
-            raise BadRequest("columns phải là danh sách tên cột")
-        cols = list(columns)
-        for c in cols:
-            check_name("cột", c, path=False)
-        if len(set(cols)) != len(cols) or len(cols) > 60:
-            raise BadRequest("tên cột trùng hoặc quá 60 cột")
-        if partition_by is not None and partition_by not in cols:
-            raise BadRequest("partition_by phải là tên một cột trong columns")
+        schema = S.Schema.create(columns, ttl, check_name)
+        if partition_by is not None and (not isinstance(partition_by, str) or partition_by not in schema.columns
+                                         or schema.columns[partition_by].type == "tags"):
+            raise BadRequest("partition_by phải là tên một cột số hoặc cột chữ trong columns")
         if not is_int(dim) or not 1 <= dim <= K.MAX_DIM:
             raise BadRequest(f"dim phải từ 1 đến {K.MAX_DIM}")
         if not isinstance(normalize, (bool, np.bool_)):
             raise BadRequest("normalize phải là true hoặc false")
         if segment_rows is None:
             segment_rows = max(1, min(self.segment_rows, SEGMENT_CODE_BYTES // (4 * -(-int(dim) // 4))))
-        meta = dict(dim=int(dim), columns=cols, normalize=bool(normalize), scale=check_scale(scale),
+        meta = dict(dim=int(dim), **schema.meta(), normalize=bool(normalize), scale=check_scale(scale),
                     segment_rows=check_segment_rows(segment_rows),
                     replica_of=replica_of, lineage=lineage or secrets.token_hex(8), created=time.time())
         if partition_by is not None:
@@ -496,6 +510,7 @@ class Database:
         float64 khi mọi đoạn có vector trên card) chỉ bằng cách xếp lệnh; các đoạn nằm sẵn chờ card một lần chung.
         Trả về, cho mỗi đoạn, [(vị trí, điểm 8 bit, điểm float64 | None) cho mỗi câu]; None nếu phải đi đường dự phòng
         (hoà quá nhiều)."""
+        self.last_query = time.monotonic()
         m, kern = len(batch), self.kern
         bits, qcodes = self._queries(batch)
         bounds = [a.bounds for a in batch]
@@ -521,16 +536,18 @@ class Database:
                     collect()
                 slot = len(queued)
                 host, d_codes, d_cols, d_scores = self._index(seg, bits)
+                posts = [a.post(seg) for a in batch]
                 if d_codes is None:              # vùng chép tạm dùng chung: phải lấy kết quả trước đoạn sau
                     d_codes, d_cols = self._staging(host, seg.cols)
-                    scan = kern.scores(d_codes, d_cols, seg.cap, seg.used, qcodes, bounds, wait=False, bits=bits)
+                    scan = kern.scores(d_codes, d_cols, seg.cap, seg.used, qcodes, bounds, wait=False, bits=bits,
+                                       posts=posts)
                     # vector của đoạn vẫn có thể đang trên card (chỉ mục 1 bit thì chép tạm): chấm lại như đoạn khác
                     kern.queue(slot, scan, wants, seg.d_vec if exact else None, seg.dim, q64)
                     kern.finish()
                     out[i] = kern.fetch(slot, m, expect, exact)
                 else:
                     scan = kern.scores(d_codes, d_cols, seg.cap, seg.used, qcodes, bounds, d_scores, wait=False,
-                                       bits=bits)
+                                       bits=bits, posts=posts)
                     kern.queue(slot, scan, wants, seg.d_vec if exact else None, seg.dim, q64)
                     queued.append(i)
             collect()
@@ -553,21 +570,39 @@ class Database:
     def segment_candidates(self, seg, batch, todo, memo):
         """Với mỗi câu batch[i], i trong todo: (vị trí, điểm int8) các hàng có điểm >= điểm thứ c của câu đó trong
         đoạn (đã bỏ hàng chết / không thoả). Cả lượt quét đoạn một lần. memo (riêng cho một lượt): giữ điểm đã
-        chấm để lần nới c sau không chấm lại (CPU: mảng điểm; trên card: nằm ở d_scores của đoạn; đoạn chép tạm
+        chấm để lần nới c sau không chấm lại (CPU: ứng viên cho c tối đa, hoặc mảng điểm khi có chương trình điểm; trên
+        card: nằm ở d_scores của đoạn; đoạn chép tạm
         thì chấm lại các câu còn phải nới)."""
+        self.last_query = time.monotonic()
         used = seg.used
         bits, qcodes = self._queries(batch)
         if self.gpu is None:
-            scores = memo.get(id(seg))
-            if scores is None:
-                score = K.cpu_hamming if bits else K.cpu_scores
-                scores = memo[id(seg)] = score(seg.bits if bits else seg.codes, used, qcodes)
-                for row, ask in zip(scores, batch):
-                    K.cpu_keep(row, seg.cols, used, ask.bounds)
+            found = memo.get(id(seg))
+            if any(a.rank is not None for a in batch):      # chương trình điểm đọc điểm của mọi hàng: giữ cả mảng
+                if found is None:
+                    score = K.cpu_hamming if bits else K.cpu_scores
+                    found = memo[id(seg)] = score(seg.bits if bits else seg.codes, used, qcodes)
+                    for row, ask in zip(found, batch):
+                        K.cpu_keep(row, seg.cols, used, ask.bounds)
+                        drop = _dropped(ask, seg, used)
+                        if drop is not None:
+                            row[drop] = K.LOWEST
+                        if ask.rank is not None:
+                            ask.rank.cpu_first_round(row, seg.cols, used)
+                out = []
+                for i in todo:
+                    pos = K.pick(found[i], seg.ids[:used], batch[i].c)
+                    out.append((pos, found[i][pos]))
+                return out
+            if found is None:                               # chấm, lọc và chọn một lượt cho c tối đa của từng câu
+                found = memo[id(seg)] = K.cpu_candidates(
+                    seg.bits if bits else seg.codes, used, qcodes, seg.cols, [a.bounds for a in batch],
+                    [a.c_max for a in batch], bits, [_dropped(a, seg, used) for a in batch])
             out = []
             for i in todo:
-                pos = K.pick(scores[i], seg.ids[:used], batch[i].c)
-                out.append((pos, scores[i][pos]))
+                pos, val = found[i]
+                keep = K.pick(val, seg.ids[pos], batch[i].c)
+                out.append((pos[keep], val[keep]))
             return out
         with self.gpu_lock:
             self._bind()
@@ -575,13 +610,15 @@ class Database:
             if d_codes is None:
                 d_codes, d_cols = self._staging(host, seg.cols)
                 scan = self.kern.scores(d_codes, d_cols, seg.cap, used, qcodes[todo],
-                                        [batch[i].bounds for i in todo], bits=bits)
+                                        [batch[i].bounds for i in todo], bits=bits,
+                                        posts=[batch[i].post(seg) for i in todo])
                 rows = range(len(todo))
             else:
                 scan = memo.get(id(seg))
                 if scan is None:
                     scan = memo[id(seg)] = self.kern.scores(
-                        d_codes, d_cols, seg.cap, used, qcodes, [a.bounds for a in batch], d_scores, bits=bits)
+                        d_codes, d_cols, seg.cap, used, qcodes, [a.bounds for a in batch], d_scores, bits=bits,
+                        posts=[a.post(seg) for a in batch])
                 rows = todo
             found = self.kern.candidates(scan, rows, [batch[i].c for i in todo])
         out = []
@@ -615,6 +652,7 @@ class Database:
                 if col.closed:
                     continue
                 try:
+                    col.purge_expired()
                     slots = sum(s.used for s in col.segments)
                     if slots and col.dead > self.compact_ratio * slots and col.compacting is None:
                         col.compact()
@@ -624,9 +662,12 @@ class Database:
                     K.log("housekeeping", col.name, repr(e))
 
     def _keep_warm(self, period):
-        """Giữ card không hạ xung nhịp khi agent hỏi thưa (đổi lại card bận thêm). Xem SO_VOI_REDIS.md mục 7."""
+        """Giữ card không hạ xung nhịp khi agent hỏi thưa (đổi lại card bận thêm trong lúc còn người hỏi). Xem
+        SO_VOI_REDIS.md mục 7."""
         zero = None
         while not self.stop.wait(period):
+            if time.monotonic() - self.last_query > self.keep_warm_idle_s:
+                continue
             segs = [s for c in list(self.cols.values()) for s in c.segments if s.d_codes is not None and s.used]
             if not segs:
                 continue

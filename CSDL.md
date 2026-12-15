@@ -71,7 +71,11 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 | Việc | Cách làm |
 |---|---|
 | Ghi, sửa, xoá | Trả lời xong là đã nằm bền trên đĩa (SQLite, ghi xuống đĩa thật mỗi lần). Lần tìm sau thấy ngay. |
-| Tìm | Top k (tối đa 1000), lọc theo khoảng trên các cột số nguyên (nhiều cột cùng lúc). |
+| Tìm | Top k (tối đa 1000). Lọc theo khoảng trên cột số, theo nhãn chữ, theo nhiều nhãn; ghép được bằng và / hoặc / không (mục 3a). |
+| Hết hạn (TTL) | Tạo bộ với `ttl=true`, ghi kèm `ttl_s` (số giây sống); hàng quá hạn không bao giờ lọt vào kết quả, được xoá hẳn ở lượt dọn nền (mục 3a). |
+| Chấm điểm tự thiết kế | Quản trị đăng ký một hàm Python (tập con SynBit); chạy ngay trên card cho mọi hàng, không kéo dữ liệu về lớp ứng dụng (mục 3a). |
+| Làm sạch kết quả | `min_score` (ngưỡng), `group_by` (mỗi giá trị cột một hàng), `diversity` (tránh kết quả trùng nhau), `exclude_ids` (bỏ hàng đã xem). |
+| Ghi nếu chưa có | `add_if_new`: bỏ qua hàng đã có bản gần giống (mục 3a). |
 | Văn bản | Lưu kèm mỗi vector và trả lại khi tìm; có mô hình thì ghi, tìm, xếp hạng lại thẳng bằng văn bản (mục 9). |
 | Tìm từ khoá, tìm lai | Tìm theo chữ trong văn bản đi kèm (BM25), hoặc trộn với tìm theo vector; không cần mô hình (mục 9a). |
 | Nhiều dự án | Mỗi khoá thuộc một dự án, chỉ thấy bộ sưu tập của dự án đó. |
@@ -136,6 +140,79 @@ c.search("kb", q, k=10, probe=16)
 c.search("kb", q, k=10, coarse=500)
 ```
 
+## 3a. Lọc theo nhãn, chương trình điểm chạy trên card, hết hạn (15/12/2026)
+
+Mục tiêu: **việc nặng và việc "thiết kế thuật toán" xảy ra ngay trên card của máy chủ biên**, lớp ứng dụng chỉ gửi
+câu hỏi và nhận top k, không kéo dữ liệu về để tự lọc, tự xếp hạng lại. Mọi thứ dưới đây giữ nguyên quy tắc cũ: kiểm
+biên, ngân sách vòng lặp luôn bật; card, chép tạm và CPU cho kết quả giống hệt từng bit.
+
+**Cột.** Khai báo lúc tạo bộ: `"nam"` (số nguyên 32 bit), `{"name": "ngon_ngu", "type": "text"}` (một nhãn chữ),
+`{"name": "the", "type": "tags", "max": 3}` (tối đa 3 nhãn chữ). Dưới máy mọi cột đều là số nguyên: nhãn chữ được đánh
+số thứ tự trong bảng `labels` của kho (không băm nên không đụng độ nhãn), nên bộ lọc chạy y như với cột số. Nhãn chưa
+từng ghi thì không khớp hàng nào. Bản sao nhận cả bảng nhãn từ máy chính. `partition_by` dùng được với cột số và cột chữ.
+
+**Bộ lọc** `{cột: điều kiện, ...}`: mọi điều kiện cùng đúng, thêm `"$or"`, `"$and"` (danh sách bộ lọc) và `"$not"`:
+
+| Cột | Điều kiện |
+|---|---|
+| số | `5`, `[thấp, cao]`, `{"in": [1, 4, 9]}`, `{"not": ...}` |
+| chữ | `"vi"`, `{"in": ["vi", "en"]}`, `{"not": "vi"}` |
+| tags | `"a"`, `{"any": ["a", "b"]}`, `{"all": ["a", "b"]}`, `{"not": ...}` |
+
+Phần là khoảng số hoặc bằng một nhãn đi đường nhanh (biên nhỏ nhất–lớn nhất của đoạn, bỏ cả đoạn không thể khớp).
+Phần còn lại (OR, NOT, in, tags) được dịch thành mã hậu tố chạy bằng một nhân lọc **ngay trên card** (CPU: mặt nạ
+NumPy, cùng kết quả). Giới hạn để nhân lọc luôn an toàn: sâu 12 tầng, 200 nút, 10.000 giá trị. Điều kiện sai hoặc
+vượt giới hạn trả `BadRequest`, không làm hỏng câu khác trong cùng lô.
+
+**Hết hạn (TTL).** `create(..., ttl=True)` thêm một cột ẩn `_expires`; `upsert(..., ttl_s=3600)` (một số cho cả lô, hoặc
+mỗi hàng một số; hàng không có `ttl_s` thì không hết hạn). Hàng quá hạn bị loại khỏi mọi lần tìm như một điều kiện lọc
+(không cần chờ dọn), luồng nền xoá hẳn chúng khi dọn. Mốc thời gian là giây từ 2025-01-01 (đủ tới khoảng 2093).
+
+**Chương trình điểm.** Quản trị đăng ký một hàm; người hỏi gọi theo tên:
+
+```python
+col.set_program("moi", """
+def score(sim: f32, gia: i32, ngay: i32, tran: i32, thuong: f32) -> f32:
+    if gia > tran:
+        return SKIP                  # loại hàng này
+    return sim + thuong * f32(ngay)
+""")
+col.search(q, 10, {"loai": "ao"}, program="moi", args=dict(tran=500, thuong=0.01))
+```
+
+Hàm cuối trong mã là hàm chấm điểm; tham số `sim` là độ giống, tên trùng một cột thì nhận giá trị cột đó, tên khác do
+người hỏi truyền trong `args`. Mã được dịch bằng chính trình dịch SynBit (tập con Python, không `exec`), mỗi hàng tối
+đa 10.000 lần nhảy ngược; hết ngân sách (vòng lặp vô hạn) chỉ làm câu hỏi đó báo `BadRequest`, các câu khác trong lô
+vẫn chạy. Tìm hai vòng như thường: vòng 1 chạy chương trình trên **mọi** hàng ngay trên card với `sim` ước lượng từ mã
+8 bit rồi chọn ứng viên, vòng 2 chạy lại với `sim` chính xác; nên ngưỡng đặt trong chương trình áp lên số ước lượng,
+muốn ngưỡng chính xác thì dùng `min_score`. Không dùng cùng `coarse`. Chia cho 0 ở số nguyên cho 0 (quy ước SynBit),
+không phải lỗi. Chương trình lưu trong kho (đi theo sao lưu và bản sao), đổi hoặc xoá được lúc đang phục vụ.
+
+**Làm sạch kết quả** (áp sau điểm chính xác, dùng được cùng chương trình và bộ lọc): `min_score` (chỉ giữ điểm ≥
+ngưỡng), `group_by="cột"` (mỗi giá trị của cột chỉ giữ hàng tốt nhất; cột số hoặc chữ), `diversity=0..1` (chọn kiểu
+MMR: càng lớn kết quả càng khác nhau; thứ tự trả về là thứ tự chọn), `exclude_ids=[...]` (bỏ các id đã xem, tối đa
+10.000). Chúng được tính bên trong lượt tìm nên lấy đủ k hàng sau khi loại (không phải lấy dư rồi cắt ở phía ứng dụng).
+
+**Ghi nếu chưa có.** `add_if_new(ids, vecs, min_score, same=["cot"], flt=...)`: bỏ qua hàng mà id đã có, hoặc đã có hàng
+giống (điểm ≥ `min_score`) trong số hàng thoả `flt` và cùng giá trị các cột `same` (ví dụ cùng người dùng). Kết quả như
+ghi lần lượt từng hàng, kể cả giữa các hàng trong cùng lô, và không người ghi nào chen vào giữa lúc tìm và lúc ghi.
+Trả `{"added": [...], "duplicates": {id: id đã có}, "seq": ...}`.
+
+**Giữ card không ngủ.** Trước đây luồng nền gọi card mỗi 5 ms mãi mãi (chiếm ~40% thời gian card). Nay chỉ gọi trong
+`keep_warm_idle_s` (mặc định 10 giây) sau câu hỏi gần nhất; im lâu hơn thì ngừng để card nghỉ (đỡ điện), câu đầu tiên
+sau đó chịu độ trễ khởi động (như mục 4.3 của `SO_VOI_REDIS.md`). `keep_warm_ms=0` tắt hẳn.
+
+**Quét CPU nhanh hơn (cho máy không có card; kết quả không đổi).** Đoạn mã máy `synvec_select` chấm điểm, lọc và chọn
+ứng viên trong **một** lượt đọc cột (không dựng mảng điểm cả đoạn), đọc xen 4 cột và đọc trước, dùng AVX-VNNI (dò lúc
+chạy), thiếu thì AVX2, thiếu nữa thì vòng lặp thường. 1 triệu × 768 trên i5-13600K, DDR4-3200, p50: một câu
+110 → 52 ms, k=100 165 → 66 ms, chỉ mục 1 bit `coarse=500` 57 → 21 ms, `search_many` 8 câu tính mỗi câu 83 → 14 ms, 8 người
+hỏi cùng lúc 12 → 52 câu/giây; mã băm của mọi (id, điểm) giống nhau trước và sau
+(`bench_cpu.py`, `results_cpu_scan.json`; đo trên mã trước khi thêm tính năng ở mục này, máy đang có việc khác chạy).
+Một câu bị giới hạn bởi tốc độ đọc RAM (~23 GB/s: ~33 ms chỉ để đọc 768 MB), nên gộp nhiều câu vào một lượt đọc lợi hơn
+hẳn. Lượt có chương trình điểm vẫn đi đường cũ (cần điểm của mọi hàng) nên không nhanh thêm.
+
+**Chi phí đo được:** xem mục 7 ("Các tính năng mới ở 1 triệu vector").
+
 ## 4. Khi có sự cố
 
 | Sự cố | Hành vi |
@@ -156,8 +233,9 @@ c.search("kb", q, k=10, coarse=500)
 - `id` là số nguyên 64 bit (không nhận chuỗi). Cột lọc là số nguyên 32 bit, tối đa 60 cột.
 - Tối đa 4096 chiều (đủ cho 1536 và 3072). Chỉ mục tốn chừng 1 byte mỗi chiều mỗi vector: 1 triệu vector 3072 chiều
   cần khoảng 3 GB bộ nhớ card. Tốc độ ở 1536 và 3072 chiều: xem mục 7. Độ giống: tích vô hướng, hoặc cosine khi `normalize=true` (không có khoảng cách Euclid).
-- Mỗi vector kèm được một đoạn văn bản (không kèm JSON). Có tìm theo từ khoá và tìm lai (mục 9a); chưa có cột chữ để lọc
-  (cột lọc chỉ là số nguyên).
+- Mỗi vector kèm được một đoạn văn bản (không kèm JSON). Có tìm theo từ khoá và tìm lai (mục 9a). Cột lọc có ba
+  loại: số nguyên, nhãn chữ (`text`) và nhiều nhãn (`tags`, mục 3a). Mỗi bộ tối đa 60 cột thật (cột `tags` tính theo số
+  nhãn tối đa, `ttl` tính thêm 1); điều kiện lọc tối đa 12 tầng, 200 nút, 10.000 giá trị.
 - Thang nén 8 bit chốt ở lô ghi đầu tiên (hoặc đặt `scale` khi tạo). Lô đầu quá ít hoặc không tiêu biểu thì nên đặt tay.
 - Dùng trong cùng một tiến trình Python: nếu nhiều luồng hỏi dồn dập không nghỉ một bộ **đang rỗng**, việc ghi chậm hẳn
   (đo: ghi 100 hàng mất 10 giây với 12 luồng, có card; CPU 1,6 giây) vì câu hỏi trả về tức thì nên các luồng giành nhau
@@ -339,6 +417,42 @@ Trên card, dữ liệu gom cụm nên dùng `groups` chừng 16; bản chạy b
 
 Dựng: nạp 42 giây, chỉ mục 1 bit 2,7 giây, gom cụm 18,5 giây. Thử chọn số cụm quét theo khoảng cách tới tâm (thay vì
 số cố định) không tốt hơn: cùng số hàng phải quét thì độ đúng bằng hoặc thấp hơn, nên không đưa vào.
+
+### Các tính năng mới ở 1 triệu vector (`python bench_features.py`, số thô `results_features.json`, 15/12/2026)
+
+1 triệu × 768 (Cohere), card, bộ có cột `g` (0..9), `lang` (chữ: vi 50%, en 30%, fr 15%, de 5%), `tags` (1–3 nhãn trong
+20) và `ttl`; 32 câu hỏi thật × 3 lượt, k=10, hạt giống 2026; "8 người" = 8 luồng hỏi liên tục 5 giây. RTX 4070 **dùng
+chung** (lúc đo card đang ở mức tải 64% do ứng dụng khác), i5-13600K, Windows 11. Hai lần chạy đầy đủ cho cùng thứ tự
+kết luận; bảng là lần 2 (`results_features.json` chỉ giữ lần này); lần 1 trong ngoặc khi khác nhiều:
+
+| Câu hỏi | p50 (ms) | p95 (ms) | 8 người (câu/giây) |
+|---|---|---|---|
+| thường | 4,3 (5,6) | 5,9 | 688 (503) |
+| lọc số `g=3` (đường nhanh) | 4,6 | 7,7 | 764 |
+| lọc chữ `lang=vi` / `de` | 5,3 / 4,1 | 7,8 / 6,8 | 655 / 860 |
+| tags có `t3` hoặc `t7` | 4,2 | 5,8 | 717 |
+| OR: `g=1` hoặc `lang=fr` | 5,5 | 7,5 | 647 |
+| NOT `lang=vi` | 4,2 | 5,6 | 645 |
+| loại 1000 id đã xem | 4,8 | 6,7 | 494 |
+| `min_score` | 4,4 | 6,3 | 479 |
+| `group_by="g"` | 10,5 (5,1) | 28 (7,1) | 357 (617) |
+| `diversity=0,5` | 7,4 (6,4) | 9,0 | 276 (249) |
+| chương trình điểm (loại `g>6`, thưởng) | 6,0 | 8,5 | 627 |
+| chương trình + OR + loại id | 5,6 | 7,9 | 386 |
+| `add_if_new` 100 vector (đều đã có) | 84 ms cả lô | | |
+
+Đọc số: bộ lọc OR/NOT/chữ/tags chạy ngay trên card nên **gần như không tốn thêm** so với không lọc (cùng khoảng 4–6 ms,
+chênh nhỏ hơn nhiễu); chương trình điểm thêm khoảng 1–2 ms; `diversity` tốn thêm vì chọn kiểu MMR chấm lại nhiều vòng
+bằng số thực (khoảng +2–3 ms, thông lượng 8 người giảm còn ~270 câu/giây). So với bản đo Redis (HNSW ef=50 2,0 ms, ef=200
+3,9 ms; FLAT chính xác 225 ms; 16 client HNSW 2175 câu/giây) thì độ trễ một câu vẫn cùng bậc ms, nhưng
+**thông lượng nhiều client vẫn thua HNSW** ở 8–16 người hỏi.
+
+Hạn chế của số đo này (nói thẳng): card đang chạy việc của ứng dụng khác nên mọi số nhiễu cỡ ±1–5 ms; bản đo một client
+năm trước trên cùng bộ dữ liệu ra 2,6 ms khi card rảnh, nên các số trên **không so thẳng được** với bảng đó. Hai lần
+chạy lệch nhau nhiều ở `group_by` (5,1 so với 10,5 ms) và thông lượng, nên chỉ nên tin thứ tự độ lớn, không tin chênh
+lệch dưới 2 ms. Bộ đối chứng "không cột" chạy xen kẽ trong lần 2 ra 8,7 ms so với 4,4 ms của bộ có cột: ngược
+chiều mong đợi, do nhiễu card và bộ thứ hai nạp sau (không kết luận được gì từ cặp này). Redis không được đo lại lần này
+(dựng HNSW mất ~11 phút), so với số đo cũ ở `SO_VOI_REDIS.md`. Chưa có số đo qua cổng mạng HTTP.
 
 ## 8. So với Milvus, Qdrant, Redis, MongoDB
 

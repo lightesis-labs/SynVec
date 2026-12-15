@@ -1,0 +1,300 @@
+{
+ "may": {
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "threads": 20,
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.5",
+  "numpy": "2.5.4",
+  "cpu_ten": "Intel Core i5-13600K (14 lõi, 20 luồng)",
+  "ram": "48 GB DDR4-3200 (3 thanh 16 GB)"
+ },
+ "cach_do": {
+  "rows": 1000000,
+  "dim": 768,
+  "queries": 32,
+  "reps": 3,
+  "k": 10,
+  "filter": {
+   "g": [
+    0,
+    9
+   ]
+  },
+  "seed": 2026,
+  "lenh": "python bench_cpu.py [--repo <bản cũ>] --label <tên>"
+ },
+ "luot": [
+  {
+   "label": "truoc",
+   "native": "bản cũ",
+   "mot_cau": {
+    "p50_ms": 121.94,
+    "p95_ms": 235.41,
+    "min_ms": 57.93
+   },
+   "loc_10pct": {
+    "p50_ms": 101.09,
+    "p95_ms": 133.81,
+    "min_ms": 59.0
+   },
+   "k100": {
+    "p50_ms": 272.83,
+    "p95_ms": 379.92,
+    "min_ms": 128.3
+   },
+   "1bit_coarse500": {
+    "p50_ms": 73.09,
+    "p95_ms": 127.06,
+    "min_ms": 37.97
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 108.85,
+    "p95_ms": 142.32,
+    "min_ms": 84.72
+   },
+   "8_nguoi_hoi_cau_moi_giay": 8.0,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 94
+  },
+  {
+   "label": "sau",
+   "native": "avx-vnni",
+   "mot_cau": {
+    "p50_ms": 57.23,
+    "p95_ms": 83.93,
+    "min_ms": 41.8
+   },
+   "loc_10pct": {
+    "p50_ms": 51.7,
+    "p95_ms": 65.53,
+    "min_ms": 42.09
+   },
+   "k100": {
+    "p50_ms": 63.75,
+    "p95_ms": 85.98,
+    "min_ms": 53.1
+   },
+   "1bit_coarse500": {
+    "p50_ms": 17.83,
+    "p95_ms": 20.65,
+    "min_ms": 15.43
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 12.59,
+    "p95_ms": 14.45,
+    "min_ms": 11.15
+   },
+   "8_nguoi_hoi_cau_moi_giay": 52.4,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 32
+  },
+  {
+   "label": "truoc",
+   "native": "bản cũ",
+   "mot_cau": {
+    "p50_ms": 70.88,
+    "p95_ms": 107.76,
+    "min_ms": 44.26
+   },
+   "loc_10pct": {
+    "p50_ms": 64.61,
+    "p95_ms": 93.94,
+    "min_ms": 51.3
+   },
+   "k100": {
+    "p50_ms": 114.66,
+    "p95_ms": 154.09,
+    "min_ms": 97.43
+   },
+   "1bit_coarse500": {
+    "p50_ms": 49.08,
+    "p95_ms": 66.67,
+    "min_ms": 33.76
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 82.98,
+    "p95_ms": 105.42,
+    "min_ms": 67.86
+   },
+   "8_nguoi_hoi_cau_moi_giay": 12.3,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 45
+  },
+  {
+   "label": "sau",
+   "native": "avx-vnni",
+   "mot_cau": {
+    "p50_ms": 51.83,
+    "p95_ms": 76.95,
+    "min_ms": 37.17
+   },
+   "loc_10pct": {
+    "p50_ms": 57.62,
+    "p95_ms": 68.26,
+    "min_ms": 43.46
+   },
+   "k100": {
+    "p50_ms": 68.04,
+    "p95_ms": 82.96,
+    "min_ms": 57.94
+   },
+   "1bit_coarse500": {
+    "p50_ms": 21.46,
+    "p95_ms": 25.56,
+    "min_ms": 17.68
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 14.3,
+    "p95_ms": 15.9,
+    "min_ms": 12.44
+   },
+   "8_nguoi_hoi_cau_moi_giay": 52.1,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 48
+  },
+  {
+   "label": "truoc",
+   "native": "bản cũ",
+   "mot_cau": {
+    "p50_ms": 110.34,
+    "p95_ms": 184.68,
+    "min_ms": 47.12
+   },
+   "loc_10pct": {
+    "p50_ms": 86.77,
+    "p95_ms": 150.02,
+    "min_ms": 56.02
+   },
+   "k100": {
+    "p50_ms": 164.89,
+    "p95_ms": 273.01,
+    "min_ms": 103.17
+   },
+   "1bit_coarse500": {
+    "p50_ms": 56.67,
+    "p95_ms": 86.53,
+    "min_ms": 37.34
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 64.84,
+    "p95_ms": 78.91,
+    "min_ms": 58.49
+   },
+   "8_nguoi_hoi_cau_moi_giay": 13.0,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 57
+  },
+  {
+   "label": "sau",
+   "native": "avx-vnni",
+   "mot_cau": {
+    "p50_ms": 48.36,
+    "p95_ms": 59.82,
+    "min_ms": 37.43
+   },
+   "loc_10pct": {
+    "p50_ms": 54.94,
+    "p95_ms": 68.09,
+    "min_ms": 44.93
+   },
+   "k100": {
+    "p50_ms": 66.06,
+    "p95_ms": 90.07,
+    "min_ms": 55.41
+   },
+   "1bit_coarse500": {
+    "p50_ms": 20.74,
+    "p95_ms": 25.21,
+    "min_ms": 17.18
+   },
+   "search_many8_moi_cau": {
+    "p50_ms": 14.33,
+    "p95_ms": 16.12,
+    "min_ms": 12.01
+   },
+   "8_nguoi_hoi_cau_moi_giay": 49.3,
+   "ma_bam_ket_qua": "78f237af58aed4f149b1a0cf277ae8ab5a358e1fb07e2eacd09c04a73844e8f1",
+   "tai_may_truoc_luot_pt": 13
+  }
+ ],
+ "tom_tat": {
+  "mot_cau": {
+   "truoc": {
+    "giua": 110.34,
+    "thap": 70.88,
+    "cao": 121.94
+   },
+   "sau": {
+    "giua": 51.83,
+    "thap": 48.36,
+    "cao": 57.23
+   }
+  },
+  "loc_10pct": {
+   "truoc": {
+    "giua": 86.77,
+    "thap": 64.61,
+    "cao": 101.09
+   },
+   "sau": {
+    "giua": 54.94,
+    "thap": 51.7,
+    "cao": 57.62
+   }
+  },
+  "k100": {
+   "truoc": {
+    "giua": 164.89,
+    "thap": 114.66,
+    "cao": 272.83
+   },
+   "sau": {
+    "giua": 66.06,
+    "thap": 63.75,
+    "cao": 68.04
+   }
+  },
+  "1bit_coarse500": {
+   "truoc": {
+    "giua": 56.67,
+    "thap": 49.08,
+    "cao": 73.09
+   },
+   "sau": {
+    "giua": 20.74,
+    "thap": 17.83,
+    "cao": 21.46
+   }
+  },
+  "search_many8_moi_cau": {
+   "truoc": {
+    "giua": 82.98,
+    "thap": 64.84,
+    "cao": 108.85
+   },
+   "sau": {
+    "giua": 14.3,
+    "thap": 12.59,
+    "cao": 14.33
+   }
+  },
+  "8_nguoi_hoi_cau_moi_giay": {
+   "truoc": {
+    "giua": 12.3,
+    "thap": 8.0,
+    "cao": 13.0
+   },
+   "sau": {
+    "giua": 52.1,
+    "thap": 49.3,
+    "cao": 52.4
+   }
+  }
+ },
+ "ghi_chu": [
+  "Đơn vị: p50 của mỗi lượt (ms), riêng 8_nguoi_hoi là câu/giây; 'giua/thap/cao' là trung vị và khoảng của 3 lượt.",
+  "Đo xen kẽ truoc/sau, 3 vòng. 'truoc' là mã 48bf26a với thư viện dựng sẵn cũ; 'sau' là 48bf26a cộng phần quét mới.",
+  "Máy dùng chung với các phiên khác nên tải dao động (tai_may_truoc_luot_pt, ghi từ lúc đo).",
+  "Cả 6 lượt cho cùng ma_bam_ket_qua: danh sách (id, điểm) giống từng bit."
+ ]
+}

@@ -1,0 +1,87 @@
+{
+ "rows": 1000000,
+ "dim": 768,
+ "load_s": 90.6,
+ "cases": {
+  "thường (k=10)": {
+   "p50_ms": 4.31,
+   "p95_ms": 5.9,
+   "qps_8_clients": 688.2
+  },
+  "lọc số g=3 (đường nhanh)": {
+   "p50_ms": 4.63,
+   "p95_ms": 7.73,
+   "qps_8_clients": 764.4
+  },
+  "lọc chữ lang=vi": {
+   "p50_ms": 5.33,
+   "p95_ms": 7.8,
+   "qps_8_clients": 655.4
+  },
+  "lọc chữ lang=de (5 %)": {
+   "p50_ms": 4.05,
+   "p95_ms": 6.83,
+   "qps_8_clients": 860.1
+  },
+  "lọc tags có t3 hoặc t7": {
+   "p50_ms": 4.2,
+   "p95_ms": 5.82,
+   "qps_8_clients": 716.5
+  },
+  "lọc OR: g=1 hoặc lang=fr": {
+   "p50_ms": 5.45,
+   "p95_ms": 7.52,
+   "qps_8_clients": 647.4
+  },
+  "lọc NOT lang=vi": {
+   "p50_ms": 4.15,
+   "p95_ms": 5.64,
+   "qps_8_clients": 645.4
+  },
+  "loại 1000 id đã xem": {
+   "p50_ms": 4.83,
+   "p95_ms": 6.65,
+   "qps_8_clients": 494.4
+  },
+  "ngưỡng min_score": {
+   "p50_ms": 4.41,
+   "p95_ms": 6.27,
+   "qps_8_clients": 478.9
+  },
+  "gộp nhóm theo g (k=10)": {
+   "p50_ms": 10.47,
+   "p95_ms": 28.24,
+   "qps_8_clients": 357.4
+  },
+  "đa dạng hoá 0.5 (k=10)": {
+   "p50_ms": 7.44,
+   "p95_ms": 9.01,
+   "qps_8_clients": 275.7
+  },
+  "chương trình điểm (loại g>6, thưởng)": {
+   "p50_ms": 6.04,
+   "p95_ms": 8.53,
+   "qps_8_clients": 627.3
+  },
+  "chương trình + lọc OR + loại id": {
+   "p50_ms": 5.55,
+   "p95_ms": 7.94,
+   "qps_8_clients": 385.6
+  },
+  "đối chứng xen kẽ: bộ không cột": {
+   "p50_ms": 8.73,
+   "p95_ms": 17.3
+  },
+  "đối chứng xen kẽ: bộ có cột chữ/nhãn/ttl": {
+   "p50_ms": 4.44,
+   "p95_ms": 7.0
+  },
+  "add_if_new 100 vector (đều đã có)": {
+   "ms": 84.2,
+   "added": 0,
+   "duplicates": 100
+  }
+ },
+ "machine": "Windows-11-10.0.26300-SP0",
+ "note": "mỗi ca 32 câu x 3 lượt; 8 người = 8 luồng hỏi liên tục 5 giây"
+}

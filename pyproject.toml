@@ -15,12 +15,13 @@ dependencies = ["numpy>=2", "synbit @ git+https://github.com/lightesis-labs/SynB
 
 [project.optional-dependencies]
 text = ["torch", "transformers"]   # search by text with local models (CSDL.md section 9)
+langchain = ["langchain-core>=1"]   # synvec.integrations.langchain
 
 [project.scripts]
 synvec = "synvec.__main__:main"
 
 [tool.setuptools]
-packages = ["synvec", "synvec.native"]
+packages = ["synvec", "synvec.integrations", "synvec.native"]
 
 [tool.setuptools.package-data]
 "synvec.native" = ["scan.rs"]

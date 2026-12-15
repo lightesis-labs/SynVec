@@ -68,6 +68,20 @@ Cái giá phải trả:
 - Đường "ít hàng" dựa vào mẫu 1/64 của cột nên không bắt hết bộ lọc ít hàng (mẫu có thể thấy nhiều hơn thực tế); khi đó vẫn đúng nhưng chậm như cũ.
 - Mức nghỉ làm card chậm chưa ổn định: có lần nghỉ 0.2 s đã chậm 72 ms, có lần chỉ chậm khi nghỉ 1 s.
 
+## 8. Khoảng cách với Redis sau đợt nâng cấp 15/12/2026
+
+Đã làm thêm (chi tiết `CSDL.md` mục 3a): lọc theo nhãn chữ/nhiều nhãn, ghép và/hoặc/không ngay trên card; hết hạn (TTL);
+chương trình điểm tự viết chạy trên card; `min_score`, `group_by`, `diversity`, `exclude_ids`; `add_if_new`; card chỉ
+được giữ ấm trong 10 giây sau câu hỏi gần nhất; quét CPU nhanh hơn 2–6 lần (máy không card). Đo ở 1 triệu vector (card
+dùng chung nên nhiễu): các tính năng này đều trong khoảng 4–7 ms một câu, lọc phức tạp gần như không tốn thêm so với
+không lọc (`CSDL.md`, mục 7, `results_features.json`). **Chưa đo lại Redis** (dựng HNSW ~11 phút); số Redis ở các mục
+trên là của lần đo cũ trên cùng máy.
+
+Còn thua Redis HNSW: thông lượng khi 8–16 client hỏi cùng lúc (khoảng 500–800 câu/giây so với ~2000), tốc độ ghi
+(Redis tắt lưu đĩa), và chưa đo qua cổng mạng. Hơn Redis: lọc đúng và linh hoạt không cần chỉnh `ef`, dựng chỉ mục trong
+vài giây, thuật toán chấm điểm tự thiết kế (có vòng lặp, rẽ nhánh) chạy ngay trên card cho mọi hàng; Redis chỉ có sẵn biểu thức
+cố định trong truy vấn (chưa đối chiếu kỹ giới hạn của chúng).
+
 ## 6. Bài học đo đạc
 
 Số đo SynVec ban đầu nhiễu ~30 ms vì trong lúc đo, CPU tính đáp án chuẩn xen giữa các câu làm thẻ hạ xung nhịp. Phải tính đáp án chuẩn trước vòng đo. Đây cũng là nguồn gốc phát hiện mục 4.3.

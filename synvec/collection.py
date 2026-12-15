@@ -33,10 +33,17 @@ Nhiều câu hỏi đến cùng lúc được gộp (batching.py): bước 1 qu�
 câu vẫn có bộ lọc, k và c riêng nên kết quả giống hệt lúc hỏi từng câu. Khi card đã chấm float32, phần gộp ứng viên
 và chốt kết quả chạy ở luồng người hỏi, ngoài self.lock, nên lượt quét sau chạy gối lên; nó chỉ đọc bản sao ứng viên
 và mảng cột giữ từ lúc quét.
+
+Ngoài bộ lọc cột (schema.py), mỗi câu hỏi có thể chọn: exclude_ids (bỏ các id đã xem), program + args (chương trình
+điểm chạy ngay trên card, programs.py), min_score (bỏ kết quả dưới ngưỡng), group_by (mỗi giá trị cột chỉ lấy hàng tốt
+nhất), diversity (bớt các kết quả na ná nhau). Không dùng tới thì đường tìm và kết quả y như khi chưa có chúng.
+add_if_new ghi có điều kiện: chỉ ghi khi chưa có id đó và không có hàng nào giống quá ngưỡng (bộ nhớ đệm câu trả
+lời, chống ghi trùng ký ức, chống đăng ký trùng khuôn mặt).
 """
 import json
 import math
 import os
+import re
 import struct
 import threading
 import time
@@ -49,8 +56,12 @@ import numpy as np
 
 from . import clusters, native
 from . import kernels as K
+from . import programs as P
+from . import schema as S
 from .batching import Combiner, Job
+from .errors import BadRequest
 from .keyword import KeywordError, check_mode, check_weight, fuse, split_terms
+from synbit.cpu_ref import Fault
 
 MAGIC = b"SYNVECS2"
 BUSY_WAIT_S = 2.0
@@ -62,10 +73,11 @@ _prefetcher = None
 MAX_K = 1000                                   # k lớn hơn bị cắt về mức này
 COARSE_MAX = 100_000                           # số ứng viên tối đa khi tìm qua chỉ mục 1 bit
 HYBRID_DEPTH = 50                              # tìm lai: mỗi bảng xếp hạng lấy ít nhất chừng này hàng trước khi trộn
-
-
-class BadRequest(ValueError):
-    """Lỗi do đầu vào của người gọi (trả 400 qua mạng)."""
+GROUP_C_MAX = 1024                             # group_by / diversity cần nhiều ứng viên hơn: nới tới mức này
+MAX_EXCLUDE = 100_000
+MAX_PROGRAMS = 64
+PURGE_BATCH = 100_000                          # số hàng hết hạn dọn mỗi lượt
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Unavailable(RuntimeError):
@@ -131,19 +143,43 @@ def exact_dot(rows, q64, step=32):
 class Query(Job):
     """Một câu hỏi đang xếp hàng, kèm trạng thái nới số ứng viên c của riêng nó."""
 
-    def __init__(self, vec, code, bounds, k, refine, coarse=None, probe=None):
+    def __init__(self, vec, code, bounds, k, refine, coarse=None, probe=None, *, residual=None, exclude=None,
+                 rank=None, min_score=None, group=None, diversity=None):
+        """residual: phần bộ lọc không đưa được vào bounds (cây của schema); exclude: tập id phải bỏ; rank:
+        programs.Rank; group: (hàng cột vật lý, là cột chữ)."""
         self.q64, self.qcode, self.bounds, self.k, self.refine = vec.astype(np.float64), code, bounds, k, refine
         self.probe, self.probed = probe, None       # probed: tập cụm được quét (None: mọi đoạn)
-        if coarse is None:
-            self.bits = None
-            self.c_max = max(C_MAX if refine else TARGET, k)
-            self.c = max(TARGET, k)
-        else:                                       # chỉ mục 1 bit: lấy đúng một lượt `coarse` hàng, không nới
+        self.residual, self.exclude, self.rank = residual, exclude, rank
+        self.code = None if residual is None else S.compile_filter(residual)
+        self.skip = {}                              # id(đoạn) -> các hàng bị loại, tính lúc quét
+        self.min_score, self.group, self.diversity = min_score, group, diversity
+        self.bits = None
+        if coarse is not None:                      # chỉ mục 1 bit: lấy đúng một lượt `coarse` hàng, không nới
             self.bits = K.query_bits(code)
-            self.c = self.c_max = max(coarse, k)
-        self.score = np.empty(0, np.float64)        # điểm float32 của tiền tố ứng viên đã chấm lại
+            self.first = self.c_max = max(coarse, k)
+        elif group is not None or diversity is not None:
+            want, limit = max(TARGET, 4 * k), max(GROUP_C_MAX, k)
+            self.c_max = limit if refine else min(want, limit)
+            self.first = min(want, self.c_max)
+        else:
+            self.c_max = max(C_MAX if refine else TARGET, k)
+            self.first = max(TARGET, k)
+        self.reset()
+
+    def reset(self):
+        """Về trạng thái chưa quét (khi phải chạy lại câu này một mình)."""
+        self.c = self.first
+        self.score = np.empty(0, np.float64)        # độ giống float của tiền tố ứng viên đã chấm lại
+        self.value = np.empty(0, np.float64)        # điểm của chương trình trên cùng tiền tố đó
         self.pending = None                         # (phần ứng viên, cột lúc quét): luồng người hỏi tự chốt
         self.out = []
+
+    def post(self, seg):
+        """Phần việc riêng của câu này trên đoạn sau lượt chấm chung (xem GpuKernels._narrow), None nếu không có."""
+        skip = self.skip.get(id(seg))
+        if self.code is None and skip is None and self.rank is None:
+            return None
+        return self.code, skip, self.rank
 
 
 def _read_rows(path, dim, rows):
@@ -251,6 +287,23 @@ class Segment:
             self.vec = None
 
 
+def diverse(vectors, value, k, weight):
+    """Chọn k hàng vừa điểm cao vừa khác nhau (MMR): mỗi bước lấy hàng có (1 - weight) * điểm - weight * độ giống lớn
+    nhất với các hàng đã chọn là cao nhất; hàng đầu là hàng điểm cao nhất. vectors xếp sẵn theo điểm giảm. Trả chỉ
+    số theo thứ tự chọn."""
+    value = np.clip(value, -1e300, 1e300)
+    free = np.ones(len(value), bool)
+    chosen, near = [0], None
+    free[0] = False
+    while len(chosen) < min(k, len(value)):
+        last = exact_dot(vectors, np.asarray(vectors[chosen[-1]], np.float64))
+        near = last if near is None else np.maximum(near, last)
+        left = np.flatnonzero(free)
+        chosen.append(int(left[np.argmax((1.0 - weight) * value[left] - weight * near[left])]))
+        free[chosen[-1]] = False
+    return chosen
+
+
 def _crc_write(f, data, crc):
     f.write(data)
     return zlib.crc32(data, crc)
@@ -274,15 +327,21 @@ class Collection:
         self.meta = self.store.get_meta()
         if "dim" not in self.meta:
             raise BadRequest(f"Bộ sưu tập {self.name} chưa có cấu hình")
-        self.dim, self.columns = int(self.meta["dim"]), list(self.meta["columns"])
+        self.dim = int(self.meta["dim"])
+        self.schema = S.Schema.from_meta(self.meta)
+        self.columns = self.schema.spec                     # như lúc tạo: tên, hoặc {"name", "type"[, "max"]}
+        self.ncols = len(self.schema.physical)              # số cột int32 thật trên mỗi hàng
+        self.label_ids, self.label_names, self.next_label = {}, {}, 1
+        self._learn_labels(self.store.labels())
+        self.compiled = {}                                  # tên chương trình điểm -> (mã, Program đã dịch)
         self.words = -(-self.dim // 4)
         if self.dim > K.MAX_DIM:
             raise BadRequest(f"bộ sưu tập {self.name} có {self.dim} chiều, quá mức {K.MAX_DIM}")
         self.seg_rows = int(self.meta.get("segment_rows", self.db.segment_rows))
         by = self.meta.get("partition_by")
-        if by is not None and by not in self.columns:
+        if by is not None and by not in self.schema.columns:
             raise BadRequest(f"bộ sưu tập {self.name} chia nhóm theo cột {by} không có trong lược đồ")
-        self.part_col = None if by is None else self.columns.index(by)
+        self.part_col = None if by is None else self.schema.columns[by].row
         self.clusters = clusters.decode(self.meta.get("clusters"), self.dim)      # None hoặc (mã, tâm [n, dim])
         self.open = {}                         # giá trị chia nhóm -> chỉ số đoạn đang nhận ghi
         self.answers = self.skipped = self.swaps = 0
@@ -348,6 +407,7 @@ class Collection:
             vectors = sum(1 for s in self.segments if s.d_vec is not None)
             return dict(vector_segments=vectors,
 name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get("normalize")),
+                        ttl=self.schema.ttl, programs=sorted(self.meta.get("programs") or {}),
                         scale=self.scale, rows=used - self.dead, slots=used, dead=self.dead, seq=self.applied_seq,
                         snapshot_seq=self.snap_seq, segments=len(self.segments), segment_rows=self.seg_rows,
                         resident_segments=resident, searches=self.combiner.jobs, scans=self.combiner.batches,
@@ -374,50 +434,122 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             v = (v / norm).astype(np.float32)
         return np.ascontiguousarray(v)
 
-    def _clean_columns(self, rows_cols, m):
-        out = np.zeros((m, len(self.columns)), np.int32)
-        if rows_cols is None:
-            return out
-        if len(rows_cols) != m:
-            raise BadRequest("số bộ cột khác số vector")
-        for i, cols in enumerate(rows_cols):
-            cols = {} if cols is None else cols
-            if not isinstance(cols, dict):
-                raise BadRequest("cột của mỗi hàng phải là đối tượng {tên cột: giá trị}")
-            unknown = set(cols) - set(self.columns)
-            if unknown:
-                raise BadRequest(f"cột không có trong lược đồ: {sorted(unknown)}")
-            for j, name in enumerate(self.columns):
-                v = cols.get(name, 0)
-                if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or not K.I32_MIN < v <= K.I32_MAX:
-                    raise BadRequest(f"cột {name} phải là số nguyên 32 bit (khác {K.I32_MIN})")
-                out[i, j] = v
-        return out
+    def _now(self):
+        return time.time()
 
-    def bounds(self, flt):
-        """Bộ lọc {cột: [lo, hi]} -> [ncols+1, 2] (hàng 0: còn sống)."""
-        b = np.tile(np.array([K.I32_MIN, K.I32_MAX], np.int64), (len(self.columns) + 1, 1))
-        b[0] = (1, 1)
-        if flt is not None and not isinstance(flt, dict):
-            raise BadRequest("filter phải là đối tượng {tên cột: giá trị hoặc [thấp, cao]}")
-        empty = False
-        for name, rng in (flt or {}).items():
-            if name not in self.columns:
-                raise BadRequest(f"không có cột {name}")
-            pair = rng if isinstance(rng, (list, tuple)) else (rng, rng)
-            if len(pair) != 2 or not all(is_int(x) for x in pair):
-                raise BadRequest(f"bộ lọc {name} phải là số nguyên hoặc [thấp, cao]")
-            j = self.columns.index(name) + 1
-            lo, hi = max(int(pair[0]), K.I32_MIN), min(int(pair[1]), K.I32_MAX)
-            if lo > hi:
-                empty = True
-            else:
-                b[j] = (lo, hi)
-        return None if empty else b.astype(np.int32)
+    def _learn_labels(self, pairs):
+        for i, name in pairs:
+            self.label_names[int(i)] = name
+            self.label_ids[name] = int(i)
+            self.next_label = max(self.next_label, int(i) + 1)
+
+    def _label_id(self, name):
+        """Số của một nhãn trong câu hỏi; nhãn chưa từng ghi không khớp hàng nào."""
+        return self.label_ids.get(name, S.UNKNOWN)
+
+    def _encode(self, rows_cols, m, ttl_s):
+        """Cột của một lô ghi -> (int32[m, ncols], nhãn mới [(số, chuỗi)]). Gọi dưới self.wlock; nhãn mới chỉ được
+        nhớ (_learn_labels) sau khi đã ghi bền."""
+        new = {}
+
+        def label_of(name):
+            i = self.label_ids.get(name)
+            if i is None:
+                i = new.get(name)
+                if i is None:
+                    i = new[name] = self.next_label + len(new)
+            return i
+
+        out = self.schema.encode(rows_cols, m, label_of, ttl_s, self._now())
+        return out, [(i, name) for name, i in new.items()]
+
+    def labels_of(self, rows):
+        """{số: nhãn} mà các dòng thay đổi (dạng của changes()) dùng tới, để gửi cho bản sao."""
+        physical = [r for c in self.schema.columns.values() if c.type != "int" for r in range(c.row, c.row + c.width)]
+        used = set()
+        for row in rows:
+            if physical and row[4] is not None:
+                used.update(np.frombuffer(row[4], "<i4")[physical].tolist())
+        # người ghi commit SQLite rồi mới nhớ nhãn (_learn_labels) dưới wlock; không chờ wlock thì changes() chạy xen
+        # giữa hai bước đó sẽ thấy hàng nhưng bỏ sót nhãn của nó, và bản sao mất nhãn đó mãi mãi
+        with self.wlock:
+            return {i: self.label_names[i] for i in used if i in self.label_names}
+
+    def _tree(self, flt):
+        tree = self.schema.parse(flt)
+        return None if tree is None else S.bind(tree, self._label_id)
+
+    def _split(self, tree):
+        """Cây bộ lọc -> (bounds [ncols+1, 2], phần còn lại | None); (None, None): chắc chắn không hàng nào thoả.
+        Bộ có ttl luôn kèm điều kiện chưa hết hạn."""
+        extra = []
+        if self.schema.ttl:
+            extra = [(self.ncols - 1, int(self._now() - S.TTL_EPOCH) + 1, S.NEVER)]
+        return S.split(tree, self.ncols, extra)
+
+    def _alive_at(self, rid, now):
+        """(đoạn, hàng) của id nếu còn sống và chưa hết hạn; gọi dưới self.lock."""
+        at = self.where.get(rid)
+        if at is None or (self.schema.ttl and self.segments[at[0]].cols[self.ncols, at[1]] <= now - S.TTL_EPOCH):
+            return None
+        return at
+
+    # ---------- chương trình điểm ----------
+    def _program(self, name):
+        source = (self.meta.get("programs") or {}).get(name) if isinstance(name, str) else None
+        if source is None:
+            raise BadRequest(f"không có chương trình {name}")
+        known = self.compiled.get(name)
+        if known is None or known[0] != source:
+            known = self.compiled[name] = (source, P.Program(source, self.schema))
+        return known[1]
+
+    def set_program(self, name, source):
+        """Đăng ký (hoặc thay) một chương trình điểm; dịch ngay nên lỗi báo ở đây. Trả tên và kiểu các tham số."""
+        if not isinstance(name, str) or not PROGRAM_NAME.fullmatch(name):
+            raise BadRequest("tên chương trình chỉ gồm chữ, số, '_' hoặc '-' (1-64 ký tự)")
+        if self.read_only:
+            raise BadRequest("bản sao chỉ đọc")
+        program = P.Program(source, self.schema)
+        with self.lock:
+            self._check_open()
+            known = dict(self.meta.get("programs") or {})
+            if name not in known and len(known) >= MAX_PROGRAMS:
+                raise BadRequest(f"tối đa {MAX_PROGRAMS} chương trình mỗi bộ sưu tập")
+            known[name] = program.source
+            self.set_meta(programs=known)
+            self.compiled[name] = (program.source, program)
+        return dict(name=name, args=dict(program.args))
+
+    def drop_program(self, name):
+        if self.read_only:
+            raise BadRequest("bản sao chỉ đọc")
+        with self.lock:
+            self._check_open()
+            known = dict(self.meta.get("programs") or {})
+            if not isinstance(name, str) or known.pop(name, None) is None:
+                raise KeyError(f"không có chương trình {name}")
+            self.set_meta(programs=known)
+            self.compiled.pop(name, None)
+
+    def programs(self):
+        """{tên: {source, args}}."""
+        with self.lock:
+            self._check_open()
+            return {name: self._program(name).describe() for name in sorted(self.meta.get("programs") or {})}
+
+    def replace_programs(self, sources):
+        """Bản sao: dùng đúng bộ chương trình của máy chủ."""
+        with self.lock:
+            self._check_open()
+            if dict(sources or {}) != (self.meta.get("programs") or {}):
+                self.set_meta(programs=dict(sources or {}))
+                self.compiled = {}
 
     # ---------- ghi ----------
-    def upsert(self, ids, vecs, cols=None, texts=None):
-        """texts: văn bản đi kèm từng vector (chỉ lưu, không lập chỉ mục); ghi đè một id mà không kèm thì bỏ văn bản cũ."""
+    def upsert(self, ids, vecs, cols=None, texts=None, ttl_s=None):
+        """texts: văn bản đi kèm từng vector (chỉ lưu, không lập chỉ mục); ghi đè một id mà không kèm thì bỏ văn bản cũ.
+        ttl_s: số giây sống (một số cho cả lô hoặc danh sách), chỉ cho bộ tạo với ttl; không đưa thì không hết hạn."""
         if self.read_only:
             raise BadRequest("bản sao chỉ đọc")
         ids = clean_ids(ids)
@@ -426,19 +558,119 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         v = self._clean_vectors(vecs)
         if len(ids) != len(v):
             raise BadRequest("số id khác số vector")
-        c = self._clean_columns(cols, len(v))
         texts = clean_texts(texts, len(v))
         last = {rid: i for i, rid in enumerate(ids)}            # id lặp trong một lô: bản cuối thắng
         keep = sorted(last.values())
         self._heal()
         with self.wlock:
             self._check_open()
-            if self.scale is None:
-                self._set_scale(float(np.quantile(np.abs(v), 0.999)) or 1.0)
-            seqs, _ = self.store.write([(ids[i], v[i], c[i], texts[i]) for i in keep], [])
-            with self.lock:
-                self._apply([(ids[i], seq, False, v[i], c[i]) for i, seq in zip(keep, seqs)])
+            c, new = self._encode(cols, len(v), ttl_s)
+            seqs = self._store_rows(ids, v, c, texts, keep, new)
         return dict(written=len(keep), seq=seqs[-1] if seqs else self.store.seq)
+
+    def _store_rows(self, ids, v, c, texts, keep, new_labels):
+        """Ghi bền rồi áp vào chỉ mục các hàng `keep` của lô. Gọi dưới self.wlock."""
+        if self.scale is None:
+            self._set_scale(float(np.quantile(np.abs(v), 0.999)) or 1.0)
+        seqs, _ = self.store.write([(ids[i], v[i], c[i], texts[i]) for i in keep], [], new_labels)
+        self._learn_labels(new_labels)
+        with self.lock:
+            self._apply([(ids[i], seq, False, v[i], c[i]) for i, seq in zip(keep, seqs)])
+        return seqs
+
+    def add_if_new(self, ids, vecs, min_score, cols=None, texts=None, ttl_s=None, flt=None, same=()):
+        """Ghi những vector chưa có: bỏ qua hàng mà id đã tồn tại, hoặc đã có hàng giống (điểm >= min_score) trong số
+        các hàng thoả flt và cùng giá trị ở các cột `same` (vd cùng người dùng). Kết quả như ghi lần lượt từng hàng,
+        kể cả giữa các hàng trong cùng lô; không người ghi nào chen vào giữa lúc tìm và lúc ghi.
+        Trả {"added": [id], "duplicates": {id: id đã có}, "seq"}."""
+        if self.read_only:
+            raise BadRequest("bản sao chỉ đọc")
+        ids = clean_ids(ids)
+        min_score = self._clean_score("min_score", min_score)
+        if min_score is None:
+            raise BadRequest("add_if_new cần min_score (ngưỡng coi là đã có)")
+        if not ids and not len(vecs):
+            return dict(added=[], duplicates={}, seq=self.store.seq)
+        v = self._clean_vectors(vecs)
+        if len(ids) != len(v):
+            raise BadRequest("số id khác số vector")
+        if len(set(ids)) != len(ids):
+            raise BadRequest("add_if_new không nhận id lặp trong một lô")
+        if not isinstance(same, (list, tuple)):
+            raise BadRequest("same phải là danh sách tên cột")
+        same = [self.schema.column(name) for name in same]
+        if any(col.type == "tags" for col in same):
+            raise BadRequest("same không dùng được cột tags; lọc bằng flt")
+        texts = clean_texts(texts, len(v))
+        self._heal()
+        with self.wlock:
+            self._check_open()
+            c, new = self._encode(cols, len(v), ttl_s)
+            fresh = {name: i for i, name in new}             # nhãn mới của chính lô này (chưa vào label_ids)
+            tree = self.schema.parse(flt)
+            base = None if tree is None else S.bind(tree, lambda name: self.label_ids.get(name, fresh.get(name, S.UNKNOWN)))
+            trees = []                                    # điều kiện của hàng được coi là "trùng" với hàng i
+            for i in range(len(v)):
+                terms = [] if base is None else [base]
+                terms += [("range", col.row, int(c[i, col.row]), int(c[i, col.row])) for col in same]
+                trees.append(("and", terms) if terms else None)
+            found = [None] * len(v)                          # (điểm, id) hàng giống nhất đã có trong kho
+            if self.scale is not None:
+                jobs, which = [], []
+                for i in range(len(v)):
+                    bounds, residual = self._split(trees[i])
+                    if bounds is not None:
+                        jobs.append(Query(v[i], K.query_code(v[i], self.scale, self.words), bounds, 1, True,
+                                          residual=residual))
+                        which.append(i)
+                for i, hits in zip(which, self._run(jobs)):
+                    if hits:
+                        found[i] = (hits[0]["score"], hits[0]["id"])
+            now = self._now()
+            matrix = np.ones((self.ncols + 1, len(v)), np.int32)
+            matrix[1:] = c.T
+            with self.lock:
+                exists = {rid for rid in ids if self._alive_at(rid, now) is not None}
+            keep, duplicates = [], {}
+            for i, rid in enumerate(ids):
+                if rid in exists:
+                    duplicates[rid] = rid
+                    continue
+                best = found[i]
+                if keep:
+                    fits = np.ones(len(keep), bool) if trees[i] is None else S.mask(trees[i], matrix[:, keep])
+                    near = exact_dot(v[keep], v[i].astype(np.float64))
+                    for j, score, ok in zip(keep, near.tolist(), fits.tolist()):
+                        if ok and (best is None or (-score, ids[j]) < (-best[0], best[1])):
+                            best = (score, ids[j])
+                if best is not None and best[0] >= min_score:
+                    duplicates[rid] = int(best[1])
+                else:
+                    keep.append(i)
+            seqs = self._store_rows(ids, v, c, texts, keep, new) if keep else []
+        return dict(added=[ids[i] for i in keep], duplicates=duplicates, seq=seqs[-1] if seqs else self.store.seq)
+
+    def purge_expired(self):
+        """Ghi lệnh xoá cho các hàng đã hết hạn (chúng đã bị loại khỏi mọi lần tìm từ trước). Trả số hàng."""
+        if not self.schema.ttl or self.read_only or self.closed or self.stale:
+            return 0
+        with self.wlock:
+            self._check_open()
+            now = int(self._now() - S.TTL_EPOCH)
+            ids = []
+            with self.lock:
+                for seg in self.segments:
+                    u = seg.used
+                    dead = np.flatnonzero((seg.cols[0, :u] == 1) & (seg.cols[self.ncols, :u] <= now))
+                    ids += seg.ids[dead].tolist()
+                    if len(ids) >= PURGE_BATCH:
+                        break
+            if not ids:
+                return 0
+            _, gone = self.store.write([], ids)
+            with self.lock:
+                self._apply([(rid, seq, True, None, None) for rid, seq in gone])
+        return len(gone)
 
     def delete(self, ids):
         if self.read_only:
@@ -453,8 +685,12 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         return dict(deleted=len(gone), seq=self.store.seq)
 
     def texts(self, ids):
-        """{id: văn bản} đã ghi kèm vector; id đã xoá hoặc không có văn bản thì không có trong kết quả."""
+        """{id: văn bản} đã ghi kèm vector; id đã xoá, hết hạn hoặc không có văn bản thì không có trong kết quả."""
         ids = clean_ids(ids)
+        if self.schema.ttl:
+            now = self._now()
+            with self.lock:
+                ids = [rid for rid in ids if self._alive_at(rid, now) is not None]
         with self._reading():
             return self.store.texts(ids)
 
@@ -504,7 +740,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             self.db.place(seg)
         elif seg is None or seg.sealed or seg.used == seg.cap:
             seg = Segment(self.dir / f"vec_g{self.gen}_s{len(self.segments)}.f32", self._first_cap(need), self.dim,
-                          self.words, len(self.columns), fresh=True)
+                          self.words, self.ncols, fresh=True)
             seg.part = part
             self.db.place(seg)
             self.segments.append(seg)
@@ -575,7 +811,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         if n:
             ids = np.array(add_ids, np.int64)
             vec = np.asarray(np.stack(add_vec), np.float32)
-            cols = np.asarray(np.stack(add_cols), np.int32).reshape(n, len(self.columns))
+            cols = np.asarray(np.stack(add_cols), np.int32).reshape(n, self.ncols)
             codes = K.pack_rows(vec, self.scale, self.words)
             for part, idx in self._groups(cols, vec):
                 total = n if idx is None else len(idx)
@@ -599,9 +835,10 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                     at += take
         self.db.sync_gpu(self, fresh, dead_by_seg)
 
-    def apply_changes(self, rows, scale=None):
+    def apply_changes(self, rows, scale=None, labels=None):
         """Bản sao: ghi bền các thay đổi của máy chủ rồi áp vào chỉ mục. rows: (id, seq, deleted, vec, cols, văn bản).
-        scale: thang của máy chủ (bản sao phải dùng đúng thang đó để điểm 8 bit giống hệt)."""
+        scale: thang của máy chủ (bản sao phải dùng đúng thang đó để điểm 8 bit giống hệt). labels: {số: nhãn} của
+        máy chủ cho các hàng này (labels_of)."""
         self._heal()
         with self.wlock:
             self._check_open()
@@ -609,9 +846,10 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 if self.scale is not None:
                     raise BadRequest(f"thang của máy chủ ({scale}) khác thang bản sao ({self.scale})")
                 self._set_scale(scale)
-            return self._apply_replica([r for r in rows if r[1] > self.store.seq])
+            pairs = [(int(i), str(name)) for i, name in (labels or {}).items()]
+            return self._apply_replica([r for r in rows if r[1] > self.store.seq], pairs)
 
-    def _apply_replica(self, rows):
+    def _apply_replica(self, rows, labels):
         if not rows:
             return 0
         if self.scale is None:
@@ -622,27 +860,75 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 clean.append((rid, seq, True, None, None, None))
             else:
                 clean.append((rid, seq, False, np.asarray(vec, np.float32), np.asarray(cols, np.int32), txt))
-        self.store.apply(clean)
+        self.store.apply(clean, labels)
+        self._learn_labels(labels)
         with self.lock:
             self._apply([r[:5] for r in clean])
         return len(clean)
 
     # ---------- tìm ----------
-    def search(self, q, k=10, flt=None, refine=True, coarse=None, probe=None):
-        """coarse, probe: tìm gần đúng (mặc định tắt), xem đầu tệp."""
+    def search(self, q, k=10, flt=None, refine=True, coarse=None, probe=None, **options):
+        """coarse, probe: tìm gần đúng (mặc định tắt), xem đầu tệp. options: min_score, group_by, diversity,
+        exclude_ids, program, args (xem _options)."""
         v = self._clean_vectors(q)
         if len(v) != 1:
             raise BadRequest("search nhận đúng một vector; nhiều câu thì dùng search_many")
-        return self._ask(v, k, flt, refine, coarse, probe)[0]
+        return self._ask(v, k, flt, refine, coarse, probe, **options)[0]
 
-    def search_many(self, qs, k=10, flt=None, refine=True, coarse=None, probe=None):
-        """Nhiều câu cùng k và bộ lọc; được gộp như khi nhiều người hỏi cùng lúc. Trả về danh sách kết quả."""
+    def search_many(self, qs, k=10, flt=None, refine=True, coarse=None, probe=None, **options):
+        """Nhiều câu cùng k, bộ lọc và tuỳ chọn; được gộp như khi nhiều người hỏi cùng lúc. Trả danh sách kết quả."""
         if not len(qs):
             self._check_approx(coarse, probe)
             return []
-        return self._ask(self._clean_vectors(qs), k, flt, refine, coarse, probe)
+        return self._ask(self._clean_vectors(qs), k, flt, refine, coarse, probe, **options)
 
-    def keyword_search(self, query, k=10, flt=None, mode="any"):
+    @staticmethod
+    def _clean_score(name, x):
+        if x is None:
+            return None
+        if isinstance(x, (bool, np.bool_)) or not isinstance(x, (int, float, np.integer, np.floating)) \
+                or not math.isfinite(x):
+            raise BadRequest(f"{name} phải là số hữu hạn")
+        return float(x)
+
+    def _exclude(self, ids):
+        if ids is None:
+            return None
+        if not isinstance(ids, (list, tuple, set, frozenset, np.ndarray)) or len(ids) > MAX_EXCLUDE:
+            raise BadRequest(f"exclude_ids phải là danh sách tối đa {MAX_EXCLUDE} id")
+        return frozenset(clean_ids(ids)) or None
+
+    def _options(self, coarse, min_score=None, group_by=None, diversity=None, exclude_ids=None, program=None,
+                 args=None):
+        """Kiểm các tuỳ chọn của một lần hỏi: trả (tham số cho Query, (Program, giá trị tham số) | None).
+        min_score: chỉ trả hàng có score >= ngưỡng. group_by: tên cột số hoặc chữ, mỗi giá trị chỉ lấy hàng tốt
+        nhất. diversity: 0..1, càng lớn kết quả càng khác nhau (thứ tự trả về là thứ tự chọn). exclude_ids: các id bỏ
+        qua. program, args: chương trình điểm đã đăng ký; score là điểm của nó, similarity là độ giống."""
+        out = dict(min_score=self._clean_score("min_score", min_score), exclude=self._exclude(exclude_ids))
+        if group_by is not None:
+            if not isinstance(group_by, str):
+                raise BadRequest("group_by phải là tên một cột")
+            col = self.schema.column(group_by)
+            if col.type == "tags":
+                raise BadRequest("group_by phải là tên một cột số hoặc cột chữ")
+            out["group"] = (col.row, col.type == "text")
+        diversity = self._clean_score("diversity", diversity)
+        if diversity is not None:
+            if not 0 <= diversity <= 1:
+                raise BadRequest("diversity phải trong khoảng từ 0 đến 1")
+            out["diversity"] = diversity or None
+        if program is None:
+            if args is not None:
+                raise BadRequest("args chỉ dùng cùng program")
+            return out, None
+        if coarse is not None:
+            raise BadRequest("program không dùng cùng coarse")
+        # không lấy self.lock: chờ khoá ở đây thì câu này lỡ lượt gộp đang tới. Đọc meta/compiled là nguyên tử, bản
+        # dịch luôn được so lại với mã đang đăng ký; bộ đã đóng thì _answer báo.
+        compiled = self._program(program)
+        return out, (compiled, compiled.bind(args, self._label_id))
+
+    def keyword_search(self, query, k=10, flt=None, mode="any", exclude_ids=None):
         """Tìm trong văn bản đi kèm các vector. mode "any": khớp một từ khoá là đủ; "all": phải khớp mọi từ. Kết quả
         xếp theo BM25 (score lớn = khớp hơn), cùng điểm thì id nhỏ trước; bộ lọc cột áp dụng như khi tìm vector."""
         try:
@@ -651,8 +937,9 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             raise BadRequest(str(e)) from None
         if not is_int(k):
             raise BadRequest("k phải là số nguyên")
-        b = self.bounds(flt)
-        if b is None or k <= 0:
+        exclude = self._exclude(exclude_ids) or frozenset()
+        bounds, residual = self._split(self._tree(flt))
+        if bounds is None or k <= 0:
             return []
         if not self.store.has_fts:
             raise Unavailable("bản SQLite trên máy này không có FTS5, không tìm từ khoá được")
@@ -662,13 +949,13 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         while True:
             with self._reading():
                 found = self.store.keyword_ids(terms, mode, limit)
-            hits = self._visible(found, b, k)
+            hits = self._visible([f for f in found if f[0] not in exclude], bounds, residual, k)
             # đủ k hàng thoả bộ lọc, hoặc kho đã hết văn bản khớp: không cần lấy thêm
             if len(hits) >= k or len(found) < limit:
                 return hits
             limit *= 4
 
-    def _visible(self, found, bounds, k):
+    def _visible(self, found, bounds, residual, k):
         """Giữ các (id, điểm) còn sống trong chỉ mục và thoả bộ lọc, theo thứ tự cũ, tối đa k."""
         out = []
         with self.lock:
@@ -678,15 +965,22 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 if at is None:
                     continue
                 cols = self.segments[at[0]].cols[:, at[1]]
-                if ((cols >= bounds[:, 0]) & (cols <= bounds[:, 1])).all():
-                    out.append(dict(id=int(rid), score=float(score),
-                                    columns={n: int(x) for n, x in zip(self.columns, cols[1:])}))
+                if ((cols >= bounds[:, 0]) & (cols <= bounds[:, 1])).all() and (
+                        residual is None or S.mask(residual, cols[:, None])[0]):
+                    out.append(self._hit(rid, score, cols[1:]))
                     if len(out) == k:
                         break
         return out
 
+    def _hit(self, rid, score, row):
+        hit = dict(id=int(rid), score=float(score), columns=self.schema.decode(row, self.label_names.get))
+        expires = self.schema.expires_at(row)
+        if expires is not None:
+            hit["expires_at"] = expires
+        return hit
+
     def hybrid_search(self, q, query, k=10, flt=None, mode="any", refine=True, vector_weight=1.0,
-                      keyword_weight=1.0, coarse=None, probe=None):
+                      keyword_weight=1.0, coarse=None, probe=None, exclude_ids=None):
         """Tìm lai: một vector q và từ khoá `query`, trộn hai bảng xếp hạng bằng RRF (xem keyword.py). Mỗi kết quả có
         score (điểm RRF), vector_score và keyword_score (None nếu hàng chỉ có ở bảng kia). Hai lần tìm chạy lần lượt
         nên nếu có người ghi đúng lúc đó, hai bảng có thể thuộc hai thời điểm sát nhau."""
@@ -703,8 +997,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             return []
         k = min(int(k), MAX_K)
         depth = min(MAX_K, max(4 * k, HYBRID_DEPTH))
-        by_keyword = self.keyword_search(query, depth, flt, mode)          # kiểm tra đầu vào từ khoá trước khi quét card
-        by_vector = self._ask(v, depth, flt, refine, coarse, probe)[0]
+        by_keyword = self.keyword_search(query, depth, flt, mode, exclude_ids)    # kiểm đầu vào từ khoá trước khi quét
+        by_vector = self._ask(v, depth, flt, refine, coarse, probe, exclude_ids=exclude_ids)[0]
         try:
             return fuse(by_vector, by_keyword, k, vw, kw)
         except KeywordError as e:
@@ -717,15 +1011,25 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         if probe is not None and self.clusters is None:
             raise BadRequest(f"bộ sưu tập {self.name} chưa gom cụm nên không dùng được probe")
 
-    def _ask(self, vectors, k, flt, refine, coarse=None, probe=None):
+    def _ask(self, vectors, k, flt, refine, coarse=None, probe=None, **options):
         self._check_approx(coarse, probe)
-        b = self.bounds(flt)
-        if b is None or k <= 0 or self.scale is None:          # chưa ghi lô nào: không có gì để tìm
+        if not is_int(k):
+            raise BadRequest("k phải là số nguyên")
+        extra, program = self._options(coarse, **options)
+        bounds, residual = self._split(self._tree(flt))
+        if bounds is None or k <= 0 or self.scale is None:          # chưa ghi lô nào: không có gì để tìm
             return [[] for _ in vectors]
         k = min(int(k), MAX_K)
         coarse = None if coarse is None else min(int(coarse), COARSE_MAX)
         self._heal()
-        jobs = [Query(v, K.query_code(v, self.scale, self.words), b, k, refine, coarse, probe) for v in vectors]
+        if program is not None:
+            extra["rank"] = P.Rank(program[0], program[1], self.scale)
+        jobs = [Query(v, K.query_code(v, self.scale, self.words), bounds, k, refine, coarse, probe,
+                      residual=residual, **extra) for v in vectors]
+        return self._run(jobs)
+
+    def _run(self, jobs):
+        """Xếp các câu vào bộ gộp và chờ; trả danh sách kết quả."""
         step = self.db.max_batch
         for lo in range(0, len(jobs), step):         # từng lượt một: không giữ ứng viên thô của mọi câu cùng lúc
             part = jobs[lo:lo + step]
@@ -734,6 +1038,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 if ask.pending is not None:          # ngoài khoá chung: lượt quét sau chạy gối lên phần này
                     self._finish(ask, *ask.pending)
                     ask.pending = None
+                    if ask.error is not None:
+                        raise ask.error
         return [j.out for j in jobs]
 
     def _answer(self, batch):
@@ -746,9 +1052,29 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         for ask in batch:                            # chọn cụm ở đây: cùng khoá với việc đặt hàng vào đoạn
             if ask.probe is not None and self.clusters is not None:
                 ask.probed = frozenset(self.clusters[2][list(clusters.nearest(ask.q64, self.clusters[1], ask.probe))].tolist())
+        for ask in batch:                            # hàng phải bỏ: tính ở đây, cùng khoá với lượt quét
+            spots = {}
+            for rid in ask.exclude or ():
+                at = self.where.get(rid)
+                if at is not None:
+                    spots.setdefault(at[0], []).append(at[1])
+            ask.skip = {id(self.segments[si]): np.sort(np.array(at, np.int32)) for si, at in spots.items()}
         for group in ([a for a in batch if a.bits is None], [a for a in batch if a.bits is not None]):
-            if group:
+            if not group:
+                continue
+            try:
                 self._answer_group(group)
+            except Fault:
+                if not any(a.rank for a in group):
+                    raise
+                for ask in group:                    # một chương trình chạy lỗi: chạy lại từng câu để câu khác vẫn xong
+                    ask.reset()
+                    try:
+                        self._answer_group([ask])
+                    except Fault as e:
+                        if ask.rank is None:
+                            raise
+                        ask.error = _program_fault(e)
 
     def _answer_group(self, batch):
         coarse = batch[0].bits is not None
@@ -764,7 +1090,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             parts = self._card_candidates(batch, live)
             if parts is not None:
                 for ask, part in zip(batch, parts):
-                    if all(p[4] is not None for p in part):      # card đã chấm float32: không còn phải đọc đoạn
+                    # card đã chấm float32: không còn phải đọc đoạn (trừ diversity, phải so các vector với nhau)
+                    if ask.diversity is None and all(p[4] is not None for p in part):
                         ask.pending = (part, cols)
                     else:
                         self._finish(ask, part, cols)
@@ -823,14 +1150,48 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         done = len(ask.score)
         new = self._rerank(segs[done:m], pos[done:m], ask.q64) if exact is None else exact[done:m]
         ask.score = score = np.concatenate((ask.score, new))
-        top = np.lexsort((ids[:m], -score))[:ask.k]
-        if ask.refine and m >= ask.c and ask.c < ask.c_max and int(top.max()) >= EDGE * m:
+        value = score
+        if ask.rank is not None:
+            if m > done:
+                part = np.empty((self.ncols + 1, m - done), np.int32)
+                for s in np.unique(segs[done:m]):
+                    at = np.flatnonzero(segs[done:m] == s)
+                    part[:, at] = cols[s][:, pos[done:m][at]]
+                try:
+                    values = ask.rank.values(new, part)
+                except Fault as e:
+                    ask.error = _program_fault(e)
+                    return True
+                ask.value = np.concatenate((ask.value, values.astype(np.float64)))
+            value = ask.value
+        order = np.lexsort((ids[:m], -value))
+        if ask.rank is not None:
+            order = order[np.isfinite(value[order])]               # SKIP/NaN/vô cực bị loại (JSON không có Infinity)
+        if ask.group is not None and len(order):
+            row, text = ask.group
+            keys = np.array([cols[s][row + 1, p] for s, p in zip(segs[order], pos[order])], np.int64)
+            if text:                                               # không có nhãn thì không gộp với ai
+                none = np.flatnonzero(keys == 0)
+                keys[none] = -1 - none
+            _, first = np.unique(keys, return_index=True)
+            order = order[np.sort(first)]
+        top = order[:ask.k]
+        short = len(top) < ask.k and (ask.group is not None or ask.rank is not None)
+        if ask.refine and m >= ask.c and ask.c < ask.c_max and (short or (len(top) and int(top.max()) >= EDGE * m)):
             ask.c = min(2 * ask.c, ask.c_max)
             return False
+        if ask.min_score is not None:
+            order = order[value[order] >= ask.min_score]
+            top = order[:ask.k]
+        if ask.diversity is not None and len(order) > 1:
+            pool = order[:max(TARGET, 4 * ask.k)]
+            vectors = np.stack([self.segments[s].vec[p] for s, p in zip(segs[pool], pos[pool])])
+            top = pool[diverse(vectors, value[pool], ask.k, ask.diversity)]
         for t in top:
-            s, p = segs[t], pos[t]
-            ask.out.append(dict(id=int(ids[t]), score=float(score[t]),
-                                columns={n: int(x) for n, x in zip(self.columns, cols[s][1:, p])}))
+            hit = self._hit(ids[t], value[t], cols[segs[t]][1:, pos[t]])
+            if ask.rank is not None:
+                hit["similarity"] = float(score[t])
+            ask.out.append(hit)
         return True
 
     def _candidates(self, batch, todo, memo, live):
@@ -890,7 +1251,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             for s, _ in segs:
                 s.vec.flush()
             header = json.dumps(dict(seq=self.applied_seq, gen=self.gen, dim=self.dim, words=self.words,
-                                     ncols=len(self.columns), scale=self.scale, seg_rows=self.seg_rows,
+                                     ncols=self.ncols, scale=self.scale, seg_rows=self.seg_rows,
                                      dead=self.dead, used=[u for _, u in segs], caps=caps,
                                      clusters=None if self.clusters is None else self.clusters[0],
                                      parts=[s.part for s, _ in segs])).encode()
@@ -923,7 +1284,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         h = json.loads(data[at:at + n])
         at += n
         if (h["dim"], h["words"], h["ncols"], h["scale"], h["seg_rows"]) != (
-                self.dim, self.words, len(self.columns), self.scale, self.seg_rows):
+                self.dim, self.words, self.ncols, self.scale, self.seg_rows):
             raise ValueError("ảnh chụp không khớp cấu hình bộ sưu tập")
         cluster_id = None if self.clusters is None else self.clusters[0]
         if h.get("clusters") != cluster_id:
@@ -935,7 +1296,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         if h["seq"] > self.store.seq:
             raise ValueError("ảnh chụp mới hơn SQLite")
         self.gen = h["gen"]
-        ncols = len(self.columns)
+        ncols = self.ncols
         if len(h["caps"]) != len(h["used"]) or any(not 0 <= u <= c <= self.seg_rows
                                                      for u, c in zip(h["used"], h["caps"])):
             raise ValueError("kích thước đoạn trong ảnh chụp sai")
@@ -1135,7 +1496,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
     def _build_generation(self, plan, gen, new):
         """Chép các hàng sống vào các đoạn thế hệ gen (thêm vào `new`); trả về id -> (đoạn, hàng). Có chia nhóm thì
         mỗi nhóm có đoạn riêng (các giá trị nhiều hàng nhất, tối đa MAX_PARTS; phần dư vào nhóm chung None)."""
-        ncols = len(self.columns)
+        ncols = self.ncols
         where = {}
         own = self._own_parts(plan)
         pieces = [(si, part, rows) for si, live in plan for part, rows in self._split_live(si, live, own)]
@@ -1235,6 +1596,10 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             with self.idle:
                 self.idle.wait_for(lambda: not self.readers)
             self.store.close()
+
+
+def _program_fault(e):
+    return BadRequest(f"chương trình điểm lỗi khi chạy: {e} (mỗi hàng tối đa {P.BUDGET} lần lặp)")
 
 
 def _fsync(path):

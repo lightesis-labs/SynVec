@@ -4,7 +4,7 @@ Tệp cấu hình (JSON), ví dụ:
 {
   "root": "D:/synvec-data", "host": "127.0.0.1", "port": 7700,
   "gpu": 0, "gpu_budget_mb": 6000, "segment_rows": 1048576,
-  "snapshot_every_s": 60, "compact_ratio": 0.3, "keep_warm_ms": 0, "max_body_mb": 256, "socket_timeout_s": 60,
+  "snapshot_every_s": 60, "compact_ratio": 0.3, "max_body_mb": 256, "socket_timeout_s": 60,
   "backup_dir": "D:/synvec-backup", "max_batch": 8,
   "models": {"embed": {...}, "rerank": {...}},
   "tenants": {"demo": {"keys": {"<sha256 của khoá>": "admin"}}},
@@ -14,7 +14,7 @@ Tệp cấu hình (JSON), ví dụ:
 Mỗi khoá thuộc đúng một dự án; dự án chỉ thấy bộ sưu tập của mình. Quyền:
   read      tìm, xem danh sách/thông tin
   write     read + ghi, xoá
-  admin     write + tạo/xoá bộ sưu tập, ảnh chụp, dọn, sao lưu
+  admin     write + tạo/xoá bộ sưu tập và chương trình điểm, ảnh chụp, dọn, sao lưu
   replicate read + đọc dòng thay đổi (cho máy bản sao)
 gpu: số thứ tự card NVIDIA, null = chạy CPU, "auto" = card số 0 nếu máy có, không thì CPU.
 max_batch (1-16, mặc định 8): số câu hỏi đến cùng lúc được gộp vào một lượt quét. 16 lợi khi gửi nhiều câu một lần
@@ -25,11 +25,25 @@ models (tuỳ chọn, cần torch + transformers; xem models.py): tạo vector v
 Tìm từ khoá (không cần mô hình): POST .../keywords {"query": "...", "k", "filter", "mode": "any"|"all", "with_text"};
   gửi thêm một vector ("vector"/"vector_b64") thì thành tìm lai (trộn thứ hạng vector + từ khoá, "vector_weight",
   "keyword_weight"); có mô hình thì "hybrid": true tự tạo vector từ chính "query".
+Cột, hết hạn (xem schema.py): tạo bộ với "columns": ["nam", {"name": "lang", "type": "text"}, {"name": "tags",
+  "type": "tags", "max": 4}] và "ttl": true; upsert thêm "ttl_s" (một số giây cho cả lô, danh sách, hoặc đặt ở từng
+  hàng của "rows").
+POST .../add_if_new {"ids", "vectors" | "texts", "min_score", "filter", "same", "columns", "ttl_s"}: chỉ ghi hàng
+  chưa có id đó và chưa có hàng giống; trả {"added", "duplicates": {"id gửi": id đã có}}.
+search nhận thêm "min_score", "group_by", "diversity", "exclude_ids", "program", "args"; keywords nhận "exclude_ids".
+Chương trình điểm: GET .../programs; POST .../set_program {"name", "source"}, .../drop_program {"name"} (quản trị).
+keep_warm_ms (mặc định 5, 0 = tắt), keep_warm_idle_s (mặc định 10): giữ card không hạ xung nhịp sau mỗi câu hỏi.
 Tìm gần đúng (mặc định tắt), gửi trong thân search/keywords: "coarse": N (xếp sơ bộ bằng chỉ mục 1 bit, chấm lại N
   hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn).
 socket_timeout_s: kết nối im lặng quá số giây này bị đóng (đang gửi dở thân thì trả 408).
 503 = bộ sưu tập không mở được hoặc chỉ mục đang chờ dựng lại (thử lại). Lỗi 500 khi ghi có thể là dữ liệu đã bền
 nhưng chưa vào chỉ mục: gửi lại cùng id là an toàn.
+HTTPS (tuỳ chọn): "tls_cert" (chứng chỉ PEM, gồm cả chuỗi) và "tls_key" (khoá riêng); có thì cổng chỉ nhận HTTPS
+  (TLS 1.2 trở lên). Máy bản sao đặt "leader": "https://..."; chứng chỉ tự ký thì đặt biến môi trường SSL_CERT_FILE.
+Số đo (Prometheus): GET /metrics kèm khoá. Khoá của dự án chỉ thấy số của dự án đó; "metrics_keys": [<sha256>] là
+  khoá người vận hành, thấy mọi dự án (tạo: python -m synvec newkey --config cfg.json --role metrics).
+body_timeout_s (mặc định 600): thân một yêu cầu phải gửi xong trong chừng này giây. Phần đầu: socket_timeout_s.
+max_connections (mặc định 1024): số kết nối cùng lúc; kết nối thêm bị trả 503.
 Khoá chỉ lưu dạng băm SHA-256; tạo khoá: python -m synvec newkey --config cfg.json --tenant demo --role admin
 Tạo tệp cấu hình đầu tiên kèm khoá quản trị: python -m synvec init --config cfg.json
 """
@@ -37,24 +51,37 @@ import base64
 import hashlib
 import hmac
 import json
-import socket
+import re
 import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
 
 import numpy as np
 
 from . import kernels as K
+from . import wire
 from .collection import BadRequest, Unavailable, is_int
 from .database import Database, check_name
+from .metrics import CONTENT_TYPE as METRICS_TYPE, Metrics
 from .text import TextSearch
+from .wire import HttpError
 
 ROLES = {"read": {"read"}, "write": {"read", "write"}, "admin": {"read", "write", "admin"},
          "replicate": {"read", "replicate"}}
 VERSION = "1"
+OPERATOR = (None, "metrics")            # khoá trong metrics_keys: không thuộc dự án nào, chỉ đọc được /metrics
+# Thao tác POST trên một bộ sưu tập. Thêm đường dẫn mới trong Api.handle thì thêm tên vào đây (nhãn của số đo).
+POST_ACTIONS = ("search", "keywords", "upsert", "add_if_new", "delete", "set_program", "drop_program", "snapshot",
+                "compact", "cluster", "backup")
+# Thao tác GET trên một bộ sưu tập (ngoài thông tin chung).
+GET_ACTIONS = ("changes", "programs")
+# Tuỳ chọn của search chuyển thẳng cho bộ sưu tập (nó kiểm giá trị); người hỏi không gửi thì không bật.
+SEARCH_ONLY = ("min_score", "group_by", "diversity", "program", "args")
+SEARCH_OPTIONS = ("coarse", "probe", "exclude_ids", *SEARCH_ONLY)
+# Khoá cấu hình chuyển thẳng cho Database; không ghi thì theo mặc định của nó.
+DATABASE_OPTIONS = ("max_batch", "keep_warm_ms", "keep_warm_idle_s")
 
 
 def hash_key(key):
@@ -89,6 +116,18 @@ def check_config(cfg):
             if h.lower() in seen:
                 raise ValueError(f"một khoá được gán cho hơn một chỗ (dự án {tenant})")
             seen.add(h.lower())
+    for h in cfg.get("metrics_keys", []):
+        if not isinstance(h, str) or not re.fullmatch("[0-9a-fA-F]{64}", h):
+            raise ValueError("metrics_keys phải là danh sách khoá đã băm SHA-256")
+        if h.lower() in seen:
+            raise ValueError("một khoá được gán cho hơn một chỗ (metrics_keys)")
+        seen.add(h.lower())
+    for name, default in (("max_connections", 1), ("body_timeout_s", 1), ("socket_timeout_s", 1)):
+        value = cfg.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            raise ValueError(f"{name} phải là số dương")
+    if not is_int(cfg.get("max_connections", 1)):
+        raise ValueError("max_connections phải là số nguyên")
     return cfg
 
 
@@ -96,14 +135,8 @@ def open_database(cfg):
     mb = cfg.get("gpu_budget_mb")
     return Database(cfg["root"], gpu=cfg.get("gpu", 0), gpu_budget_bytes=None if mb is None else int(mb) << 20,
                     segment_rows=cfg.get("segment_rows", 1 << 20), snapshot_every_s=cfg.get("snapshot_every_s", 60),
-                    compact_ratio=cfg.get("compact_ratio", 0.3), keep_warm_ms=cfg.get("keep_warm_ms", 0),
-                    **({"max_batch": cfg["max_batch"]} if "max_batch" in cfg else {}))
-
-
-class HttpError(Exception):
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
+                    compact_ratio=cfg.get("compact_ratio", 0.3),
+                    **{name: cfg[name] for name in DATABASE_OPTIONS if name in cfg})
 
 
 def vectors_from(body, dim):
@@ -133,9 +166,34 @@ def bool_flags(body, **defaults):
     return flags
 
 
-def approximate(body):
-    """Hai tuỳ chọn tìm gần đúng, người hỏi phải tự gửi (bộ sưu tập kiểm giá trị)."""
-    return {name: body[name] for name in ("coarse", "probe") if name in body}
+def chosen(body, names):
+    """{tên: giá trị} của các tuỳ chọn người hỏi có gửi (bộ sưu tập kiểm giá trị)."""
+    return {name: body[name] for name in names if name in body}
+
+
+def rows_from(body, dim):
+    """Lô ghi: (ids, vectors, cột từng hàng, texts, ttl_s) từ "rows" hoặc từ "ids" + "vectors" + ...; phần không gửi
+    là None."""
+    ttl_s = body.get("ttl_s")
+    if "rows" in body:
+        rows = body["rows"]
+        ids = [r["id"] for r in rows]
+        vecs = (np.asarray([r["vector"] for r in rows], np.float32)
+                if any("vector" in r for r in rows) else None)
+        cols = [r.get("columns") for r in rows]
+        texts = [r.get("text") for r in rows] if any("text" in r for r in rows) else None
+        if any("ttl_s" in r for r in rows):
+            if ttl_s is not None:
+                raise BadRequest("ttl_s đặt cho cả lô hoặc ở từng hàng, không cả hai")
+            ttl_s = [r.get("ttl_s") for r in rows]
+        return ids, vecs, cols, texts, ttl_s
+    ids = body.get("ids", [])
+    given = body.get("columns")
+    if given is not None and not (isinstance(given, dict) and
+                                  all(isinstance(v, list) and len(v) == len(ids) for v in given.values())):
+        raise BadRequest("columns phải là {tên cột: danh sách dài bằng ids}")
+    cols = [{n: given[n][i] for n in given} for i in range(len(ids))] if given else None
+    return ids, vectors_from(body, dim), cols, body.get("texts"), ttl_s
 
 
 def encode_changes(rows):
@@ -156,6 +214,23 @@ def decode_changes(items):
     return rows
 
 
+def action_of(method, path):
+    """Tên thao tác cho số đo. Đường dẫn lạ gộp thành "other": bên gọi không đẻ ra được nhãn tuỳ ý."""
+    url = [p for p in path.split("/") if p]
+    if url == ["v1", "health"]:
+        return "health"
+    if url == ["metrics"]:
+        return "metrics"
+    if url[:2] == ["v1", "collections"]:
+        if len(url) == 2:
+            return {"GET": "list", "POST": "create"}.get(method, "other")
+        if len(url) == 3:
+            return {"GET": "info", "DELETE": "drop"}.get(method, "other")
+        if len(url) == 4 and url[3] in {"GET": GET_ACTIONS, "POST": POST_ACTIONS}.get(method, ()):
+            return url[3]
+    return "other"
+
+
 class Api:
     """Phần xử lý không phụ thuộc HTTP: (phương thức, đường dẫn, quyền, thân) -> (mã, JSON)."""
 
@@ -167,11 +242,19 @@ class Api:
             for h, role in spec.get("keys", {}).items():
                 self.keys[h.lower()] = (tenant, role)
         self.backup_dir = Path(cfg["backup_dir"]) if cfg.get("backup_dir") else None
+        self.metrics_keys = [h.lower() for h in cfg.get("metrics_keys", [])]
+        self.metrics = Metrics()
+        self.server = None                  # cổng mạng đang chạy, để /metrics báo số kết nối bị từ chối
 
     def identify(self, path, header):
         """(dự án, quyền) của người gọi; None cho đường dẫn không cần khoá. Chỉ cần phần đầu yêu cầu."""
-        if [p for p in path.split("/") if p] == ["v1", "health"]:
+        url = [p for p in path.split("/") if p]
+        if url == ["v1", "health"]:
             return None
+        if url == ["metrics"] and header and header.startswith("Bearer "):
+            h = hash_key(header[7:].strip())
+            if any(hmac.compare_digest(known, h) for known in self.metrics_keys):
+                return OPERATOR
         return self.auth(header)
 
     def auth(self, header):
@@ -196,6 +279,10 @@ class Api:
             return 200, dict(ok=True, version=VERSION, gpu=None if self.db.gpu is None else self.db.gpu.name,
                              gpu_used_bytes=self.db.gpu_used, gpu_budget_bytes=self.db.budget)
         tenant, role = who
+        if url == ["metrics"]:
+            if method != "GET":
+                raise HttpError(405, "phương thức không hỗ trợ")
+            return 200, self.metrics.render(self.db, tenant, self.server)     # chuỗi: trả dạng văn bản
         if url[:2] != ["v1", "collections"]:
             raise HttpError(404, "không có đường dẫn này")
         rest = url[2:]
@@ -210,7 +297,7 @@ class Api:
                     dim = self.text.embedder.dim
                 col = self.db.create(tenant, body.get("name"), dim, body.get("columns", []),
                                      body.get("normalize", False), body.get("scale"), body.get("segment_rows"),
-                                     partition_by=body.get("partition_by"))
+                                     partition_by=body.get("partition_by"), ttl=body.get("ttl", False))
                 return 201, col.info()
             raise HttpError(405, "phương thức không hỗ trợ")
         try:
@@ -234,10 +321,14 @@ class Api:
                 raise BadRequest("since phải là số nguyên không âm 64 bit")
             limit = max(1, min(int(query.get("limit", ["5000"])[0]), 50000))
             rows = col.changes(since, limit)
-            return 200, dict(changes=encode_changes(rows), seq=col.store.seq, meta=dict(
-                dim=col.dim, columns=col.columns, normalize=bool(col.meta.get("normalize")), scale=col.scale,
-                segment_rows=col.seg_rows, lineage=col.meta.get("lineage"), embedder=col.meta.get("embedder"),
+            return 200, dict(changes=encode_changes(rows), labels=col.labels_of(rows), seq=col.store.seq, meta=dict(
+                dim=col.dim, columns=col.columns, ttl=col.schema.ttl, programs=col.meta.get("programs") or {},
+                normalize=bool(col.meta.get("normalize")), scale=col.scale, segment_rows=col.seg_rows,
+                lineage=col.meta.get("lineage"), embedder=col.meta.get("embedder"),
                 partition_by=col.meta.get("partition_by")))
+        if method == "GET" and action == "programs":
+            self.need(role, "read")
+            return 200, dict(programs=col.programs())
         if method != "POST":
             raise HttpError(405, "phương thức không hỗ trợ")
         if action == "search":
@@ -246,37 +337,40 @@ class Api:
             texts = body["texts"] if "texts" in body else [body["text"]] if "text" in body else None
             results = self.text.search(col, texts, body.get("k", 10), body.get("filter"),
                                        candidates=body.get("candidates"), vectors=vectors_from(body, col.dim),
-                                       **flags, **approximate(body))
+                                       **flags, **chosen(body, SEARCH_OPTIONS))
             if any(key in body for key in ("texts", "vectors", "vectors_b64")):
                 return 200, dict(results=results)
             return 200, dict(hits=results[0])
         if action == "keywords":
             self.need(role, "read")
             flags = bool_flags(body, refine=True, with_text=False, hybrid=False)
-            weights = {name: body[name] for name in ("vector_weight", "keyword_weight") if name in body}
+            unused = sorted(name for name in SEARCH_ONLY if body.get(name) is not None)
+            if unused:
+                raise BadRequest(f"keywords không dùng được {', '.join(unused)}")
+            options = chosen(body, ("vector_weight", "keyword_weight", "coarse", "probe", "exclude_ids"))
             hits = self.text.keyword_search(col, body.get("query"), body.get("k", 10), body.get("filter"),
                                             mode=body.get("mode", "any"), vectors=vectors_from(body, col.dim),
-                                            **flags, **weights, **approximate(body))
+                                            **flags, **options)
             return 200, dict(hits=hits)
         if action == "upsert":
             self.need(role, "write")
-            if "rows" in body:
-                rows = body["rows"]
-                ids = [r["id"] for r in rows]
-                vecs = (np.asarray([r["vector"] for r in rows], np.float32)
-                        if any("vector" in r for r in rows) else None)
-                cols = [r.get("columns") for r in rows]
-                texts = [r.get("text") for r in rows] if any("text" in r for r in rows) else None
-            else:
-                texts = body.get("texts")
-                ids = body.get("ids", [])
-                vecs = vectors_from(body, col.dim)
-                given = body.get("columns")
-                if given is not None and not (isinstance(given, dict) and
-                                              all(isinstance(v, list) and len(v) == len(ids) for v in given.values())):
-                    raise BadRequest("columns phải là {tên cột: danh sách dài bằng ids}")
-                cols = [{n: given[n][i] for n in given} for i in range(len(ids))] if given else None
-            return 200, self.text.upsert(col, ids, texts, cols, vecs)
+            ids, vecs, cols, texts, ttl_s = rows_from(body, col.dim)
+            return 200, self.text.upsert(col, ids, texts, cols, vecs, ttl_s)
+        if action == "add_if_new":
+            self.need(role, "write")
+            ids, vecs, cols, texts, ttl_s = rows_from(body, col.dim)
+            return 200, self.text.add_if_new(col, ids, body.get("min_score"), texts, cols, vecs, ttl_s,
+                                             body.get("filter"), body.get("same", []))
+        if action == "set_program":
+            self.need(role, "admin")
+            return 200, col.set_program(body.get("name"), body.get("source"))
+        if action == "drop_program":
+            self.need(role, "admin")
+            try:
+                col.drop_program(body.get("name"))
+            except KeyError as e:
+                raise HttpError(404, str(e.args[0])) from None
+            return 200, dict(dropped=body.get("name"))
         if action == "delete":
             self.need(role, "write")
             return 200, col.delete(body.get("ids", []))
@@ -298,88 +392,46 @@ class Api:
         raise HttpError(404, "không có thao tác này")
 
 
-def make_handler(api, max_body, socket_timeout):
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-        timeout = socket_timeout     # bên gọi im lặng quá lâu (kể cả giữa thân yêu cầu) thì đóng, không treo luồng
+class Front:
+    """Nối cổng mạng (wire.py) với Api: kiểm khoá và giới hạn trước khi nhận thân, đổi lỗi thành mã HTTP, ghi số đo."""
 
-        def log_message(self, fmt, *args):      # không in mỗi yêu cầu ra stderr
-            pass
+    def __init__(self, api, max_body):
+        self.api, self.max_body = api, max_body
 
-        def _reply(self, status, obj):
-            data = json.dumps(obj, ensure_ascii=False).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(data)
+    def admit(self, request):
+        who = self.api.identify(request.path, request.headers.get("authorization"))
+        if request.length > self.max_body:
+            raise HttpError(413, "thân yêu cầu quá lớn")
+        return who
 
-        def _refuse(self, error, unread):
-            """Trả lỗi trước khi nhận thân, rồi đọc bỏ phần thân còn lại để bên gửi đọc được mã lỗi.
-
-            Phải đọc bỏ hết: đóng khi còn dữ liệu chưa đọc thì bên gửi bị cắt giữa chừng (broken pipe), mất mã lỗi.
-            Không giữ dữ liệu trong bộ nhớ; chỉ chặn theo tổng thời gian (socket_timeout)."""
-            self.close_connection = True
-            self._reply(error.status, dict(error=str(error)))
-            deadline = time.monotonic() + socket_timeout
+    def answer(self, request, who, raw):
+        try:
             try:
-                while unread > 0 and time.monotonic() < deadline:
-                    chunk = self.rfile.read1(min(unread, 1 << 20))
-                    if not chunk:
-                        break
-                    unread -= len(chunk)
-            except OSError:                  # bên gửi đóng ngay sau khi đọc mã lỗi, hoặc im lặng: thôi đọc bỏ
-                pass
+                body = json.loads(raw) if raw else {}
+            except (json.JSONDecodeError, RecursionError):
+                raise HttpError(400, "thân không phải JSON") from None
+            if not isinstance(body, dict):
+                raise HttpError(400, "thân phải là đối tượng JSON")
+            query = parse_qs(request.query) if request.query else {}
+            status, obj = self.api.handle(request.method, request.path, query, body, who)
+            if isinstance(obj, str):
+                return status, obj.encode(), METRICS_TYPE
+            return status, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode(), wire.JSON_TYPE
+        except HttpError as e:
+            error = e
+        except (BadRequest, ValueError, TypeError, KeyError, OverflowError) as e:
+            error = HttpError(400, str(e))
+        except Unavailable as e:
+            error = HttpError(503, str(e))
+        except Exception as e:                       # lỗi máy chủ: trả 500 và ghi đủ dấu vết
+            K.log("lỗi máy chủ", traceback.format_exc())
+            error = HttpError(500, f"lỗi máy chủ: {e!r}")
+        return wire.error_reply(error)
 
-        def _do(self, method):
-            try:
-                length = self.headers.get("Content-Length") or "0"
-                if not length.isdecimal():
-                    return self._refuse(HttpError(400, "Content-Length sai"), 0)
-                n = int(length)
-                if "Transfer-Encoding" in self.headers:     # không đọc thân chia khúc: đóng kết nối
-                    return self._refuse(HttpError(411, "cần Content-Length (không nhận thân chia khúc)"), 0)
-                u = urlparse(self.path)
-                try:
-                    who = api.identify(u.path, self.headers.get("Authorization"))
-                    if n > max_body:
-                        raise HttpError(413, "thân yêu cầu quá lớn")
-                except HttpError as e:
-                    return self._refuse(e, n)
-                try:
-                    raw = self.rfile.read(n) if n else b""
-                except TimeoutError:
-                    return self._refuse(HttpError(408, "đọc thân yêu cầu quá thời gian"), 0)
-                try:
-                    body = json.loads(raw) if raw else {}
-                except (json.JSONDecodeError, RecursionError):
-                    raise HttpError(400, "thân không phải JSON") from None
-                if not isinstance(body, dict):
-                    raise HttpError(400, "thân phải là đối tượng JSON")
-                status, obj = api.handle(method, u.path, parse_qs(u.query), body, who)
-                self._reply(status, obj)
-            except HttpError as e:
-                self._reply(e.status, dict(error=str(e)))
-            except (BadRequest, ValueError, TypeError, KeyError, OverflowError) as e:
-                self._reply(400, dict(error=str(e)))
-            except Unavailable as e:
-                self._reply(503, dict(error=str(e)))
-            except Exception as e:                       # lỗi máy chủ: trả 500 và ghi đủ dấu vết
-                K.log("lỗi máy chủ", traceback.format_exc())
-                self._reply(500, dict(error=f"lỗi máy chủ: {e!r}"))
-
-        def do_GET(self):
-            self._do("GET")
-
-        def do_POST(self):
-            self._do("POST")
-
-        def do_DELETE(self):
-            self._do("DELETE")
-
-    return Handler
+    def observe(self, request, who, status, seconds):
+        action = "other" if request is None else action_of(request.method, request.path)
+        tenant = "" if who is None or who[0] is None else who[0]     # "": chưa xác thực hoặc người vận hành
+        self.api.metrics.observe(tenant, action, status, seconds)
 
 
 class Follower(threading.Thread):
@@ -417,14 +469,16 @@ class Follower(threading.Thread):
             if col is None:
                 col = self.db.create(tenant, name, m["dim"], m["columns"], m["normalize"], m["scale"],
                                      m["segment_rows"], replica_of=f"{self.spec['leader']}/{name}",
-                                     lineage=m["lineage"], partition_by=m.get("partition_by"))
+                                     lineage=m["lineage"], partition_by=m.get("partition_by"),
+                                     ttl=m.get("ttl", False))
             elif col.meta.get("lineage") != m["lineage"]:
                 raise BadRequest(f"nguồn của {name} không còn là dữ liệu đã chép (bị tạo lại hoặc khôi phục); "
                                  "xoá bản sao để chép lại từ đầu")
             if col.meta.get("embedder") != m.get("embedder"):     # máy chủ ghi nhận mô hình ở lô văn bản đầu
                 col.set_meta(embedder=m.get("embedder"))
+            col.replace_programs(m.get("programs"))
             rows = decode_changes(page["changes"])
-            total += col.apply_changes(rows, m["scale"])
+            total += col.apply_changes(rows, m["scale"], page.get("labels"))
             self.state[name] = dict(seq=col.store.seq, leader_seq=page["seq"], at=time.time())
             if not rows:
                 return total
@@ -446,33 +500,31 @@ class Follower(threading.Thread):
             self.client.close()
 
 
-class HttpServer(ThreadingHTTPServer):
-    daemon_threads = True
-    request_queue_size = socket.SOMAXCONN   # mặc định chỉ 5: nhiều agent nối cùng lúc sẽ bị từ chối hoặc chờ lâu
-
-
 def serve(cfg, ready=None):
     check_config(cfg)
+    tls = wire.tls_context(cfg.get("tls_cert"), cfg.get("tls_key"))    # chứng chỉ sai phải lộ ra trước khi mở dữ liệu
     text = None
     if "models" in cfg:     # nạp trước CSDL: hạn mức card của chỉ mục tính từ phần còn trống sau khi mô hình đã nạp
         from .models import load
         text = TextSearch(*load(cfg["models"], cfg.get("gpu", 0)))
     db = open_database(cfg)
-    api = Api(cfg, db, text)
-    httpd = HttpServer((cfg.get("host", "127.0.0.1"), int(cfg.get("port", 7700))),
-                       make_handler(api, int(cfg.get("max_body_mb", 256)) << 20,
-                                    float(cfg.get("socket_timeout_s", 60))))
     stop = threading.Event()
-    followers = [Follower(db, spec, stop) for spec in cfg.get("follow", [])]
-    for f in followers:
-        f.start()
-    if ready is not None:
-        ready(httpd, db, followers)
+    followers = []
     try:
-        httpd.serve_forever()
+        api = Api(cfg, db, text)
+        front = Front(api, int(cfg.get("max_body_mb", 256)) << 20)
+        with wire.HttpServer((cfg.get("host", "127.0.0.1"), int(cfg.get("port", 7700))), front,
+                             idle=float(cfg.get("socket_timeout_s", 60)), body=float(cfg.get("body_timeout_s", 600)),
+                             tls=tls, max_connections=cfg.get("max_connections", 1024)) as httpd:
+            api.server = httpd
+            for spec in cfg.get("follow", []):
+                followers.append(Follower(db, spec, stop))
+                followers[-1].start()
+            if ready is not None:
+                ready(httpd, db, followers)
+            httpd.serve_forever()
     finally:
         stop.set()
         for f in followers:
             f.join()
-        httpd.server_close()
         db.close()
