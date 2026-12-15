@@ -533,6 +533,29 @@ lệch dưới 2 ms. Bộ đối chứng "không cột" chạy xen kẽ trong l�
 chiều mong đợi, do nhiễu card và bộ thứ hai nạp sau (không kết luận được gì từ cặp này). Redis không được đo lại lần này
 (dựng HNSW mất ~11 phút), so với số đo cũ ở `SO_VOI_REDIS.md`. Chưa có số đo qua cổng mạng HTTP.
 
+### Qua cổng mạng, đối đầu Redis cạnh nhau, mở nhanh, 8 triệu vector, RAM (15/12/2026)
+
+Cùng máy, cùng ngày, 1 triệu vector 768 chiều, top 10, người hỏi chạy ở 8 tiến trình riêng, mỗi người một kết nối giữ nguyên, mỗi ô 5 giây × 3 lượt lấy trung vị. Card dùng chung với ứng dụng khác nên số nhiễu ±10–20%.
+
+**Qua HTTP** (`python bench_http.py --rows 1000000 --gpu 0 --clients 1,8,16,32 --workloads search`, số thô `results_http.json`, nhãn `windows_gpu_1m_15-12`; vector gửi dạng base64): 1 người 180 câu/giây (p50 5,3 ms); 8 người 691 (p50 11,7 ms); 16 người 975 (p50 15,9 ms); 32 người 1.314 (p50 23,7 ms, p99 35,9 ms). So với gọi thẳng trong tiến trình (~1.430 ở 16 luồng, ~1.880 ở 32) thì cổng HTTP làm giảm thông lượng khoảng 30%. Lần đo cũ: 419 câu/giây ở 8 người.
+
+**Redis 8 HNSW cùng cách đo** (`python bench_redis_net.py`, số thô `results_redis_net.json`; HNSW M=16, EF_CONSTRUCTION=200, dựng 482 giây; Redis chạy trong Docker, cổng localhost; câu hỏi là 32 vector Cohere thật):
+
+| số người hỏi | SynVec HTTP (chính xác, độ đúng 1,0) | Redis HNSW ef=50 (độ đúng 0,94) | Redis HNSW ef=100 (độ đúng 0,98) |
+|---|---|---|---|
+| 1 | 180 câu/giây, p50 5,3 ms | 1.055, p50 0,85 ms | 709, p50 1,2 ms |
+| 8 | 691, p50 11,7 ms | 4.386, p50 1,6 ms | 3.312, p50 2,1 ms |
+| 16 | 975, p50 15,9 ms | 3.770, p50 3,4 ms | 4.101, p50 3,3 ms |
+| 32 | 1.314, p50 23,7 ms | 5.992, p50 4,4 ms | 3.744, p50 7,1 ms |
+
+Kết luận thẳng: **Redis HNSW nhanh hơn SynVec khoảng 3–6 lần** ở 1 triệu vector (số cũ ~1.900–2.200 của Redis bị chặn bởi chính tiến trình người hỏi Python nên thấp hơn thật). Đổi lại SynVec trả đáp án chính xác 100%, còn Redis ở ef=100 sót ~2% kết quả (có câu chỉ đúng 7/10). Phần chênh lớn nhất là độ trễ một người hỏi (5,3 ms so với 0,9–1,2 ms): HTTP + một lượt card cố định ~2–3 ms. Khoảng cách này chưa đóng được; gọi thẳng trong tiến trình thì khoảng cách còn 1,5–3 lần.
+
+**Mở lại nhanh** (`python bench_reopen.py`, số thô `results_reopen.json`): ảnh chụp 780 MB của 1 triệu vector. Trước đây mở mất trung vị 3,1 giây (2,5–4,8), nay 2,0 giây (1,7–2,9), chạy xen kẽ 10 lần mỗi bản, tiến trình mới mỗi lần. Cách làm: tính CRC32 song song nhiều luồng (ghép bằng `crc32_combine`), ánh xạ tệp thay vì đọc cả tệp vào RAM, dựng bảng id→vị trí rẻ hơn. Định dạng tệp không đổi (ảnh chụp cũ vẫn mở được); ảnh chụp cụt hoặc hỏng vẫn bị từ chối và dựng lại từ SQLite (`tests/test_snapshot_load.py`). Chưa đổi sang định dạng cột đơn của nhóm SynBit (dự kiến ~0,75 giây, `H:/SynBit/results/snapshot_columns.md`) vì phải đổi định dạng tệp.
+
+**8 triệu vector** (`python bench_scale.py --copies 8`, số thô `results_scale.json`; dữ liệu tổng hợp: 8 bản Cohere, mỗi bản hoán vị chiều khác nhau; ~65 GB đĩa; card còn ~8 GB trống nên không chứa hết, phần còn lại đi qua PCIe): nạp 1.046 giây (~7.600 hàng/giây), chụp ảnh 68 giây, gom cụm mỗi cấu hình 580–640 giây. Quét chính xác: 33 câu/giây một người (p50 28,6 ms), 110 câu/giây ở 16 luồng. Gom cụm 16 nhóm, dò 4 nhóm: độ đúng 1,0, p50 8,8 ms một người (nhanh 3,3 lần), 125 câu/giây ở 16 luồng (nhanh ~13%); dò 1 nhóm: độ đúng 0,989 ở p50 9,9 ms. Gom 32 nhóm: độ đúng giảm (0,87 ở dò 1, 0,99 ở dò 4) và quét chính xác rơi xuống 1,2 câu/giây vì 32 đoạn không còn nằm hết trên card. Nghĩa là: **từ ~8 triệu, gom cụm bắt đầu thắng về độ trễ một người (khác với ≤1 triệu, nơi nó không thắng), nhưng thông lượng nhiều người vẫn bị chặn ở ~100–125 câu/giây** vì card phải nạp lại dữ liệu qua PCIe; muốn hơn cần card nhiều VRAM hơn hoặc nén vector. Chưa thử 10–50 triệu thật vì đĩa (65 GB cho 8 triệu) và VRAM.
+
+**RAM của tiến trình** (`python bench_memory.py`, số thô `results_memory.json`, 1 triệu × 768): có card: đang dùng 4,0 GB (riêng 5,8 GB), trong đó ~3 GB là trang của tệp vector float32 hệ điều hành giữ tạm khi tải lên card (không phải vùng nhớ riêng, hệ điều hành thu lại được khi thiếu RAM); không đổi sau khi hỏi 16 luồng. Không card: đang dùng ~1 GB (riêng 1,6 GB) và chỉ 116 câu/giây. Vậy "3 GB float32 trong RAM" không phải bộ nhớ riêng; chưa làm lựa chọn hạ độ chính xác xếp lại (float16) vì nó đổi kết quả, nếu làm phải là công tắc lúc chạy, mặc định tắt.
+
 ## 8. So với Milvus, Qdrant, Redis, MongoDB
 
 **Chỉ Redis được đo đối đầu** (`SO_VOI_REDIS.md`). Ba hệ còn lại dưới đây là so tính năng theo tài liệu của họ,

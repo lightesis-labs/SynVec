@@ -1,0 +1,31 @@
+{
+ "ngay": "2026-12-15",
+ "cach_do": "bench_memory.py run <kho> [--gpu none]; 1 triệu Cohere 768 chiều, 1 đoạn, Windows, card RTX 4070 dùng chung",
+ "co_card": {
+  "sau_khi_mo_mb": {
+   "dang_dung": 4024,
+   "rieng": 5760
+  },
+  "sau_khi_hoi_16_luong_mb": {
+   "dang_dung": 4024,
+   "rieng": 5767
+  },
+  "qps": 1499.6,
+  "card_giu_vector_float32": true
+ },
+ "khong_card": {
+  "sau_khi_mo_mb": {
+   "dang_dung": 956,
+   "rieng": 1595
+  },
+  "sau_khi_hoi_16_luong_mb": {
+   "dang_dung": 1010,
+   "rieng": 1612
+  },
+  "qps": 116.0
+ },
+ "truoc_khi_mo_mb": {
+  "dang_dung": 38,
+  "rieng": 642
+ }
+}

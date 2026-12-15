@@ -40,8 +40,10 @@ nhất), diversity (bớt các kết quả na ná nhau). Không dùng tới thì
 add_if_new ghi có điều kiện: chỉ ghi khi chưa có id đó và không có hàng nào giống quá ngưỡng (bộ nhớ đệm câu trả
 lời, chống ghi trùng ký ức, chống đăng ký trùng khuôn mặt).
 """
+import itertools
 import json
 import math
+import mmap
 import os
 import re
 import struct
@@ -61,6 +63,7 @@ from . import schema as S
 from .batching import Combiner, Job
 from .errors import BadRequest
 from .keyword import KeywordError, check_mode, check_weight, fuse, split_terms
+from synbit.columns import crc32_combine
 from synbit.cpu_ref import Fault
 
 MAGIC = b"SYNVECS2"
@@ -307,6 +310,24 @@ def diverse(vectors, value, k, weight):
 def _crc_write(f, data, crc):
     f.write(data)
     return zlib.crc32(data, crc)
+
+
+CRC_BLOCK = 4 << 20        # byte mỗi khối khi tính CRC32 song song (zlib nhả GIL, các khối ghép bằng crc32_combine)
+CRC_WORKERS = 8
+
+
+def crc32_of(view, workers=CRC_WORKERS):
+    """CRC32 của view (memoryview byte), kết quả bằng zlib.crc32(view); khối lớn chia cho nhiều luồng."""
+    n = len(view)
+    if workers <= 1 or n < 2 * CRC_BLOCK:
+        return zlib.crc32(view)
+    parts = [view[i:i + CRC_BLOCK] for i in range(0, n, CRC_BLOCK)]
+    with ThreadPoolExecutor(workers) as pool:
+        sums = list(pool.map(zlib.crc32, parts))
+    crc = sums[0]
+    for part, c in zip(parts[1:], sums[1:]):
+        crc = crc32_combine(crc, c, len(part))
+    return crc
 
 
 class Collection:
@@ -1280,12 +1301,25 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         return dict(seq=seq, bytes=(self.dir / "snapshot.bin").stat().st_size)
 
     def _load_snapshot(self):
-        path = self.dir / "snapshot.bin"
-        data = path.read_bytes()
-        if len(data) < len(MAGIC) + 8 or data[:len(MAGIC)] != MAGIC:
+        with open(self.dir / "snapshot.bin", "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size < len(MAGIC) + 8:
+                raise ValueError("sai dấu nhận dạng")
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)     # không chép cả tệp vào RAM trước
+        try:
+            self._load_snapshot_from(data)
+        finally:
+            try:
+                data.close()
+            except BufferError:        # còn vùng nhìn sót lại (lỗi giữa chừng): để thu rác đóng, giữ nguyên lỗi gốc
+                pass
+
+    def _load_snapshot_from(self, data):
+        if data[:len(MAGIC)] != MAGIC:
             raise ValueError("sai dấu nhận dạng")
-        if zlib.crc32(data[:-4]) != struct.unpack("<I", data[-4:])[0]:
-            raise ValueError("CRC32 không khớp")
+        with memoryview(data) as view:
+            if crc32_of(view[:-4]) != struct.unpack("<I", data[-4:])[0]:
+                raise ValueError("CRC32 không khớp")
         n = struct.unpack("<I", data[len(MAGIC):len(MAGIC) + 4])[0]
         at = len(MAGIC) + 4
         h = json.loads(data[at:at + n])
@@ -1317,6 +1351,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                     arr[:, :u] = block.reshape(width, u)
                 else:
                     arr[:u] = block
+                del block                         # giải phóng vùng nhìn để đóng được ánh xạ tệp
                 at += size
             seg.used = u
             seg.refresh_zone()
@@ -1330,7 +1365,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         self._reindex_open()
         for si, seg in enumerate(self.segments):
             live = np.flatnonzero(seg.cols[0, :seg.used])
-            self.where.update(zip(seg.ids[live].tolist(), ((si, int(p)) for p in live)))
+            self.where.update(zip(seg.ids[live].tolist(), zip(itertools.repeat(si), live.tolist())))
         self.dead = h["dead"]
         self.applied_seq = self.snap_seq = h["seq"]
 

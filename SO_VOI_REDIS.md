@@ -74,8 +74,7 @@ Cái giá phải trả:
 chương trình điểm tự viết chạy trên card; `min_score`, `group_by`, `diversity`, `exclude_ids`; `add_if_new`; card chỉ
 được giữ ấm trong 10 giây sau câu hỏi gần nhất; quét CPU nhanh hơn 2–6 lần (máy không card). Đo ở 1 triệu vector (card
 dùng chung nên nhiễu): các tính năng này đều trong khoảng 4–7 ms một câu, lọc phức tạp gần như không tốn thêm so với
-không lọc (`CSDL.md`, mục 7, `results_features.json`). **Chưa đo lại Redis** (dựng HNSW ~11 phút); số Redis ở các mục
-trên là của lần đo cũ trên cùng máy.
+không lọc (`CSDL.md`, mục 7, `results_features.json`). Redis đã đo lại ở mục 9 (cổng mạng, nhiều tiến trình người hỏi).
 
 Sau đợt tối ưu đồng thời (cùng ngày; `CSDL.md` mục 7): 1 triệu vector 768 chiều, quét chính xác đạt ~870 câu/giây ở 8 luồng, ~1.430 ở 16, ~1.880 ở 32 (trước đó ~500–800 ở 8–16). Redis HNSW ở lần đo cũ là ~1.900–2.200 (gần đúng, 16 luồng tìm kiếm); **chưa đo lại cạnh nhau**.
 
@@ -90,6 +89,11 @@ Còn thua Redis HNSW: thông lượng khi dưới 16 client hỏi cùng lúc, t�
 (Redis tắt lưu đĩa), và chưa đo qua cổng mạng. Hơn Redis: lọc đúng và linh hoạt không cần chỉnh `ef`, dựng chỉ mục trong
 vài giây, thuật toán chấm điểm tự thiết kế (có vòng lặp, rẽ nhánh) chạy ngay trên card cho mọi hàng; Redis chỉ có sẵn biểu thức
 cố định trong truy vấn (chưa đối chiếu kỹ giới hạn của chúng).
+
+## 9. Đo lại cạnh nhau qua cổng mạng (15/12/2026)
+
+Cùng máy, 1 triệu vector 768 chiều, mỗi người hỏi một kết nối giữ nguyên, người hỏi ở 8 tiến trình riêng (`bench_redis_net.py` cho Redis, `bench_http.py` cho SynVec; số thô `results_redis_net.json`, `results_http.json`). Redis HNSW (M=16, ef 50/100) nhanh hơn SynVec chính xác khoảng 3–6 lần: ở 8 người 3.300–4.400 câu/giây so với 691; ở 32 người 3.700–6.000 so với 1.314; độ trễ một người 0,85–1,2 ms so với 5,3 ms. Đổi lại độ đúng Redis 0,94–0,98 (có câu chỉ đúng 4–7 trên 10), SynVec luôn 1,0. Số Redis cũ (~2.000) thấp hơn vì tiến trình người hỏi Python bị chặn, không phải Redis. Chi tiết và các thử nghiệm đi kèm ở `CSDL.md` mục 7 (cuối).
+Kết luận: về thông lượng thuần, SynVec **chưa** cạnh tranh được Redis HNSW ở 1 triệu vector; lợi thế còn lại là đáp án chính xác, lọc đúng, ghi xong thấy ngay, chương trình điểm chạy trên card.
 
 ## 6. Bài học đo đạc
 
