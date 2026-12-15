@@ -125,6 +125,8 @@ class Server:
         self.cafile = args.tls_cert
         cfg = dict(root=str(root / "data"), host="127.0.0.1", port=0, gpu=args.gpu, snapshot_every_s=0,
                    tenants={"bench": {"keys": {hashlib.sha256(KEY.encode()).hexdigest(): "admin"}}})
+        if not args.cache:      # mỗi người hỏi quay vòng 32 câu: để đệm kết quả bật thì số đo chỉ là tốc độ đọc đệm
+            cfg["result_cache"] = 0
         if args.tls_cert:
             cfg.update(tls_cert=args.tls_cert, tls_key=args.tls_key)
         root.mkdir(parents=True)
@@ -185,6 +187,7 @@ def main():
     ap.add_argument("--baseline", help="thư mục chứa gói synvec bản đối chứng")
     ap.add_argument("--tls-cert", help="đo qua HTTPS (chứng chỉ tự ký cho 127.0.0.1)")
     ap.add_argument("--tls-key")
+    ap.add_argument("--cache", action="store_true", help="bật đệm kết quả (mặc định tắt vì vòng 32 câu lặp lại; cần bản mã có result_cache)")
     ap.add_argument("--label", help="tên lượt đo trong tệp kết quả")
     ap.add_argument("--out", default=str(HERE / "results_http.json"))
     args = ap.parse_args()
