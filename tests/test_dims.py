@@ -47,6 +47,12 @@ class Dims(Base):
             rng = np.random.default_rng(dim)
             self.check(dim, clustered(rng, 900, dim), clustered(rng, 3, dim), 3.0)
 
+    def test_dims_around_the_unrolled_block_match_reference(self):
+        """Phép nhân float64 trên card mở vòng theo khối 8 phần tử: chiều quanh ranh giới khối (và nhỏ hơn một khối) vẫn phải khớp từng bit."""
+        for dim in (1, 3, 7, 8, 9, 15, 16, 17):
+            rng = np.random.default_rng(dim)
+            self.check(dim, clustered(rng, 300, dim), clustered(rng, 3, dim), 3.0)
+
     def test_scores_above_float32_integer_range_stay_exact(self):
         for dim in (1536, 3072):
             rng = np.random.default_rng(8)

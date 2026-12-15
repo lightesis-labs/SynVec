@@ -239,7 +239,7 @@ SELECT = f"""def select(t: index, gm: i32s, sc: i32s, want: i32s, res: i32s, m: 
 # Chấm lại float64 của các ứng viên, vector float32 nằm trên card. SynBit chưa có số 64 bit nên viết thẳng bằng PTX:
 # cộng lần lượt theo chiều, có .rn nên trình dịch không được gộp hay đổi thứ tự: giống từng bit với exact_dot trên CPU.
 # Luồng i * m + j chấm ứng viên thứ i của câu j (theo bảng res của nhân select). Chỉ số hàng ngoài [0, used) báo lỗi.
-EXACT_PTX = """
+_EXACT_TEMPLATE = """
 .version 6.0
 .target sm_50
 .address_size 64
@@ -249,8 +249,8 @@ EXACT_PTX = """
 {
     .reg .u32 %r<16>;
     .reg .u64 %a<8>;
-    .reg .f64 %d<3>;
-    .reg .f32 %f0;
+    .reg .f64 %d<12>;
+    .reg .f32 %f<9>;
     .reg .pred %p0;
     mov.u32 %r0, %ntid.x;
     mov.u32 %r1, %ctaid.x;
@@ -288,23 +288,33 @@ EXACT_PTX = """
     mul.wide.u32 %a4, %r13, 8;
     ld.param.u64 %a5, [p_q];
     add.u64 %a4, %a4, %a5;
-    ld.global.f32 %f0, [%a2];
-    cvt.f64.f32 %d1, %f0;
+    ld.global.f32 %f8, [%a2];
+    cvt.f64.f32 %d1, %f8;
     ld.global.f64 %d2, [%a4];
     mul.rn.f64 %d0, %d1, %d2;
-    mov.u32 %r14, 1;
-LOOP:
-    setp.ge.u32 %p0, %r14, %r12;
-    @%p0 bra STORE;
     add.u64 %a2, %a2, 4;
     add.u64 %a4, %a4, 8;
-    ld.global.f32 %f0, [%a2];
-    cvt.f64.f32 %d1, %f0;
+    mov.u32 %r14, 1;
+BLOCK:
+    add.u32 %r15, %r14, @U@;
+    setp.gt.u32 %p0, %r15, %r12;
+    @%p0 bra TAIL;
+@LOADS@@STEPS@    add.u64 %a2, %a2, @U4@;
+    add.u64 %a4, %a4, @U8@;
+    mov.u32 %r14, %r15;
+    bra BLOCK;
+TAIL:
+    setp.ge.u32 %p0, %r14, %r12;
+    @%p0 bra STORE;
+    ld.global.f32 %f8, [%a2];
+    cvt.f64.f32 %d1, %f8;
     ld.global.f64 %d2, [%a4];
     mul.rn.f64 %d1, %d1, %d2;
     add.rn.f64 %d0, %d0, %d1;
+    add.u64 %a2, %a2, 4;
+    add.u64 %a4, %a4, 8;
     add.u32 %r14, %r14, 1;
-    bra LOOP;
+    bra TAIL;
 STORE:
     ld.param.u64 %a6, [p_out];
     mul.wide.u32 %a7, %r0, 8;
@@ -318,6 +328,19 @@ DONE:
     ret;
 }
 """
+EXACT_UNROLL = 8      # số chiều đọc trước mỗi vòng: các lần đọc không phụ thuộc nhau nên card đọc song song, phép cộng vẫn tuần tự
+
+
+def _exact_source(unroll):
+    loads = "".join(f"    ld.global.f32 %f{k}, [%a2+{4 * k}];\n    ld.global.f64 %d{k + 2}, [%a4+{8 * k}];\n"
+                    for k in range(unroll))
+    steps = "".join(f"    cvt.f64.f32 %d1, %f{k};\n    mul.rn.f64 %d1, %d1, %d{k + 2};\n    add.rn.f64 %d0, %d0, %d1;\n"
+                    for k in range(unroll))
+    return (_EXACT_TEMPLATE.replace("@LOADS@", loads).replace("@STEPS@", steps).replace("@U4@", str(4 * unroll))
+            .replace("@U8@", str(8 * unroll)).replace("@U@", str(unroll)))
+
+
+EXACT_PTX = _exact_source(EXACT_UNROLL)
 GATHER = f"""def gather(t: index, sc: i32s, which: i32s, gid: i32s, used: i32, per_query: i32, pitch: i32) -> i32:
     slot = t // {GROUP}
     g = gid[slot]
