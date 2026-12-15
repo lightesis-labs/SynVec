@@ -81,9 +81,9 @@ class Base(unittest.TestCase):
             db.close()
         shutil.rmtree(self.tmp)
 
-    def open(self, sub, gpu=None, budget=None, segment_rows=700):
+    def open(self, sub, gpu=None, budget=None, segment_rows=700, **options):
         db = Database(self.tmp / sub, gpu=gpu, gpu_budget_bytes=budget, segment_rows=segment_rows,
-                      snapshot_every_s=0)
+                      snapshot_every_s=0, **options)
         self.dbs.append(db)
         return db
 

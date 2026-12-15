@@ -222,7 +222,7 @@ class TestPartition(Base):
     @unittest.skipIf(GPU is None, "cần card")
     def test_hot_segment_moves_onto_the_card(self):
         ops, queries, _ = workload()
-        db = self.open("gpu", GPU, None)
+        db = self.open("gpu", GPU, None, result_cache=0)    # độ nóng tính từ lượt quét thật, câu lặp trúng đệm thì không quét
         col = db.create("t", "part", DIM, COLS, scale=SCALE, partition_by="g")
         ref = Reference(COLS, SCALE)
         run(col, ref, ops)

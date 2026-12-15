@@ -33,6 +33,7 @@ POST .../add_if_new {"ids", "vectors" | "texts", "min_score", "filter", "same", 
 search nhận thêm "min_score", "group_by", "diversity", "exclude_ids", "program", "args"; keywords nhận "exclude_ids".
 Chương trình điểm: GET .../programs; POST .../set_program {"name", "source"}, .../drop_program {"name"} (quản trị).
 keep_warm_ms (mặc định 5, 0 = tắt), keep_warm_idle_s (mặc định 10): giữ card không hạ xung nhịp sau mỗi câu hỏi.
+result_cache (mặc định 4096, 0 = tắt): số kết quả tìm được mỗi bộ sưu tập nhớ lại cho câu hỏi y hệt khi dữ liệu chưa đổi.
 Tìm gần đúng (mặc định tắt), gửi trong thân search/keywords: "coarse": N (xếp sơ bộ bằng chỉ mục 1 bit, chấm lại N
   hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn).
 socket_timeout_s: kết nối im lặng quá số giây này bị đóng (đang gửi dở thân thì trả 408).
@@ -81,7 +82,7 @@ GET_ACTIONS = ("changes", "programs")
 SEARCH_ONLY = ("min_score", "group_by", "diversity", "program", "args")
 SEARCH_OPTIONS = ("coarse", "probe", "exclude_ids", *SEARCH_ONLY)
 # Khoá cấu hình chuyển thẳng cho Database; không ghi thì theo mặc định của nó.
-DATABASE_OPTIONS = ("max_batch", "keep_warm_ms", "keep_warm_idle_s")
+DATABASE_OPTIONS = ("max_batch", "keep_warm_ms", "keep_warm_idle_s", "result_cache")
 
 
 def hash_key(key):

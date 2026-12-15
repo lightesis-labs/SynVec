@@ -61,6 +61,7 @@ from . import kernels as K
 from . import programs as P
 from . import schema as S
 from .batching import Combiner, Job
+from .cache import ResultCache
 from .errors import BadRequest
 from .keyword import KeywordError, check_mode, check_weight, fuse, split_terms
 from synbit.columns import crc32_combine
@@ -127,6 +128,17 @@ def clean_ids(ids):
     if not all(is_int(i) and -2 ** 63 <= i < 2 ** 63 for i in out):
         raise BadRequest("id phải là số nguyên 64 bit")
     return [int(i) for i in out]
+
+
+def _option_key(x):
+    """Tuỳ chọn tìm không phải kiểu JSON (tập id bị loại, mảng NumPy) -> dạng ổn định để làm khoá đệm."""
+    if isinstance(x, (set, frozenset)):
+        return sorted(x)
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, np.generic):
+        return x.item()
+    raise TypeError(type(x).__name__)
 
 
 def exact_dot(rows, q64, step=32):
@@ -399,6 +411,8 @@ class Collection:
         self.gen = 0
         self.dead = 0
         self.applied_seq = 0
+        self.version = 0                       # tăng mỗi khi chỉ mục hoặc cấu hình đổi: đệm kết quả dựa vào đây
+        self.cache = ResultCache(self.db.result_cache)
         self.snap_seq = 0
         self.recovery = {}
         self.compacting = None                 # danh sách id bị đụng trong lúc dọn
@@ -420,6 +434,8 @@ class Collection:
             self.stale = f"lỗi giữa lúc đổi chỉ mục: {e!r}"
             K.log(self.name, self.stale, "-> sẽ dựng lại từ kho")
             raise
+        finally:
+            self.version += 1
 
     def _heal(self):
         """Dựng lại chỉ mục đang lệch kho. Gọi khi không giữ khoá nào (maint đứng đầu thứ tự khoá)."""
@@ -451,12 +467,12 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                         ttl=self.schema.ttl, programs=sorted(self.meta.get("programs") or {}),
                         scale=self.scale, rows=used - self.dead, slots=used, dead=self.dead, seq=self.applied_seq,
                         snapshot_seq=self.snap_seq, segments=len(self.segments), segment_rows=self.seg_rows,
-                        resident_segments=resident, searches=self.combiner.jobs, scans=self.combiner.batches,
+                        resident_segments=resident, searches=self.combiner.jobs + self.cache.hits, scans=self.combiner.batches,
                         replica_of=self.meta.get("replica_of"), recovery=self.recovery, stale=self.stale,
                         partition_by=self.meta.get("partition_by"), skipped_scans=self.skipped, swaps=self.swaps,
                         embedder=self.meta.get("embedder"), resident_bit_segments=bit_resident,
                         clusters=0 if self.clusters is None else len(self.clusters[1]),
-                        cpu_scan="numpy" if native.load() is None else "native")
+                        cpu_scan="numpy" if native.load() is None else "native", result_cache=self.cache.stats())
 
     # ---------- kiểm tra đầu vào ----------
     def _clean_vectors(self, vecs):
@@ -757,6 +773,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         with self.lock:
             self.store.set_meta(**values)
             self.meta.update(values)
+            self.version += 1
 
     def _set_scale(self, scale):
         """Thang 8 bit chung, chốt một lần: ở lô ghi đầu tiên (phân vị 99,9% của |giá trị|) hoặc theo máy chủ
@@ -1065,9 +1082,33 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         self._heal()
         if program is not None:
             extra["rank"] = P.Rank(program[0], program[1], self.scale)
-        jobs = [Query(v, K.query_code(v, self.scale, self.words), bounds, k, refine, coarse, probe,
-                      residual=residual, **extra) for v in vectors]
-        return self._run(jobs)
+
+        def run(todo):
+            return self._run([Query(v, K.query_code(v, self.scale, self.words), bounds, k, refine, coarse, probe,
+                                    residual=residual, **extra) for v in todo])
+
+        keys = self._cache_keys(vectors, k, flt, refine, coarse, probe, options)
+        if keys is None:
+            return run(vectors)
+        version = self.version              # đọc trước khi tính: ghi chen vào thì kết quả này không được cất
+        found = [self.cache.get(key, version) for key in keys]
+        missing = [i for i, f in enumerate(found) if f is None]
+        if missing:
+            for i, result in zip(missing, run([vectors[i] for i in missing])):
+                found[i] = result
+                self.cache.put(keys[i], version, self.version, result)
+        return found
+
+    def _cache_keys(self, vectors, k, flt, refine, coarse, probe, options):
+        """Khoá đệm của từng câu, hoặc None khi không đệm được: tắt đệm, bộ có ttl (kết quả đổi theo giờ), hay tuỳ
+        chọn không đổi ra chuỗi ổn định được. Khoá gồm mọi thứ làm đổi kết quả (vector, k, bộ lọc, tuỳ chọn)."""
+        if not self.cache.entries or self.schema.ttl:
+            return None
+        try:
+            rest = json.dumps([k, flt, refine, coarse, probe, options], sort_keys=True, default=_option_key)
+        except (TypeError, ValueError):
+            return None
+        return [(v.tobytes(), rest) for v in vectors]
 
     def _run(self, jobs):
         """Xếp các câu vào bộ gộp và chờ; trả danh sách kết quả."""
@@ -1541,6 +1582,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         for seg in old:
             self.db.unplace(seg)
         self.segments, self.where, self.gen = new, where, gen
+        self.version += 1
         self._reindex_open()
         self.dead = sum(int(s.used - s.cols[0, :s.used].sum()) for s in new)
         for seg in new:

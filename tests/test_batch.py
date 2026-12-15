@@ -88,7 +88,7 @@ class TestBatching(Base):
 
     def build(self, mode, gpu, budget, **kw):
         db = Database(self.tmp / f"{mode}{len(self.dbs)}", gpu=gpu, gpu_budget_bytes=budget, segment_rows=600,
-                      snapshot_every_s=0, **kw)
+                      snapshot_every_s=0, **{"result_cache": 0, **kw})   # đếm lượt quét: câu lặp không được trúng đệm
         self.dbs.append(db)
         col = db.create("t", "c", DIM, COLS, scale=SCALE)
         ref = Reference(COLS, SCALE)

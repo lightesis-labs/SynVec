@@ -97,10 +97,10 @@ def expected(oracle, queries, filters, ks=(1, 7), refines=(True, False), **kw):
 
 
 class Programs(Base):
-    def setup_col(self, name, gpu=None, budget=None, n=2000, scale=SCALE):
+    def setup_col(self, name, gpu=None, budget=None, n=2000, scale=SCALE, **options):
         rng = np.random.default_rng(5)
         v, c, queries = clustered(rng, n), rows(rng, n), clustered(rng, 3)
-        db = self.open(name, gpu, budget)
+        db = self.open(name, gpu, budget, **options)
         col = db.create("t", "c", DIM, COLUMNS, scale=scale)
         col.upsert(list(range(n)), v, c)
         oracle = Oracle(COLUMNS, scale)
@@ -146,7 +146,7 @@ class TestPrograms(Programs):
     def test_search_many_and_mixed_batch(self):
         for name, gpu, budget in MODES:
             with self.subTest(mode=name):
-                _, col, _, v, _ = self.setup_col(name, gpu, budget)
+                _, col, _, v, _ = self.setup_col(name, gpu, budget, result_cache=0)    # đếm lượt quét, không đệm
                 jobs = []
                 for i in range(40):
                     case = i % (len(CASES) + 2)
@@ -182,7 +182,7 @@ class TestPrograms(Programs):
         }
         for name, gpu, budget in MODES:
             with self.subTest(mode=name):
-                _, col, _, v, _ = self.setup_col(name, gpu, budget, n=900)
+                _, col, _, v, _ = self.setup_col(name, gpu, budget, n=900, result_cache=0)
                 plain = col.search(v[0], 5)
                 for key, source in bad.items():
                     col.set_program(key, source)
