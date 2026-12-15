@@ -155,3 +155,14 @@ số liệu `results_cold_start.json`.
 
 ## Đo đối đầu Redis 8
 Trên 1 triệu vector thật: SynVec (2.6 ms, đúng 0.984) nhanh hơn Redis tìm chính xác ~90 lần nhưng chỉ ngang Redis HNSW; Redis HNSW hơn về thông lượng, SynVec hơn về thời gian dựng và lọc luôn đúng. Điểm yếu SynVec: lọc rất hẹp, và thẻ đồ họa chậm ~72 ms sau khi im 0.2 s. Chi tiết: [SO_VOI_REDIS.md](SO_VOI_REDIS.md).
+
+## Giấy phép
+
+[FSL-1.1-MIT](LICENSE): mã nguồn công khai, **không phải giấy phép nguồn mở theo nghĩa chuẩn**.
+
+- Được: dùng nội bộ (kể cả trong công ty), sửa, chia sẻ lại, dạy học và nghiên cứu phi thương mại, làm dịch vụ cài đặt cho người đang dùng đúng giấy phép.
+- Không được: đưa SynVec vào sản phẩm hoặc dịch vụ thương mại thay thế nó hay có chức năng tương tự (ví dụ bán lại, cho thuê trên đám mây).
+- Mỗi bản tự chuyển sang giấy phép MIT sau 2 năm kể từ ngày công bố.
+- Các bản đã công bố trước đây theo MIT vẫn giữ MIT.
+
+Bản tóm tắt này chỉ để dễ hiểu; nội dung có hiệu lực là tệp [LICENSE](LICENSE).
