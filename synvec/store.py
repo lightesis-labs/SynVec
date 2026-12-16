@@ -124,13 +124,17 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 seq, seqs, gone = self.seq, [], []
+                # chỉ mục chữ đang trống (bộ chỉ có vector): khỏi xoá chữ cũ từng hàng, cho tới hàng đầu tiên có chữ
+                no_text = self.has_fts and self.db.execute("SELECT 1 FROM fts LIMIT 1").fetchone() is None
                 self.db.executemany("INSERT OR REPLACE INTO labels VALUES (?, ?)", labels)
                 for rid, vec, cols, txt in upserts:
                     seq += 1
                     self.db.execute("INSERT OR REPLACE INTO rows VALUES (?, ?, 0, ?, ?, ?)",
                                     (int(rid), seq, np.ascontiguousarray(vec, "<f4").tobytes(),
                                      np.ascontiguousarray(cols, "<i4").tobytes(), txt))
-                    self._index_text(rid, txt)
+                    if txt is not None or not no_text:
+                        self._index_text(rid, txt)
+                        no_text = False
                     seqs.append(seq)
                 for rid in deletes:
                     hit = self.db.execute("SELECT 1 FROM rows WHERE id = ? AND deleted = 0", (int(rid),)).fetchone()

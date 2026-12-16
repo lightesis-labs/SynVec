@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from synvec.fullspeed import full_speed
+
 HERE = Path(__file__).resolve().parent
 KEY = "bench-key"
 BATCH_ROWS = 8192
@@ -66,6 +68,7 @@ def request_of(workload, dim, rng):
 
 
 def load_process(url, cafile, workload, dim, threads, seed, start, seconds, out):
+    full_speed()
     rng = np.random.default_rng(seed)
     requests = [request_of(workload, dim, rng) for _ in range(32)]
     lat, failed = [], []
@@ -139,7 +142,10 @@ class Server:
             env.setdefault("SYNBIT_ROOT", str(beside))
         self.log = root / "server.log"
         self.err = open(self.log, "w", encoding="utf-8")
-        self.proc = subprocess.Popen([sys.executable, "-m", "synvec", "serve", "--config", str(root / "cfg.json")],
+        # bản đối chứng cũ chưa tự xin đủ tốc độ: xin hộ, nạp theo đường dẫn để `synvec` vẫn là bản mã cần đo
+        serve = (f"import runpy; runpy.run_path({str(HERE / 'synvec' / 'fullspeed.py')!r})['full_speed'](); "
+                 "runpy.run_module('synvec', run_name='__main__', alter_sys=True)")
+        self.proc = subprocess.Popen([sys.executable, "-c", serve, "serve", "--config", str(root / "cfg.json")],
                                      cwd=code, env=env, stdout=subprocess.PIPE, stderr=self.err, encoding="utf-8")
         line = self.proc.stdout.readline()
         found = re.search(r"https?://\S+", line)

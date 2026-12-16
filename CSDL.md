@@ -565,7 +565,84 @@ Kết luận thẳng: **Redis HNSW nhanh hơn SynVec khoảng 3–6 lần** ở 
 
 **Phép nhân float64 trên card mở vòng, và vì sao chưa gối lượt (15/12/2026, lượt 3).** Hồ sơ 200.000 × 768, 16 luồng: một lượt trên card tốn ~2,7 ms, gần nửa là chờ card xong (`finish`), phần xếp lệnh nằm trong khoá card. Đo riêng từng bước (một luồng, 1 đoạn): chấm lại float64 (`EXACT_PTX`) tốn ~0,6 ms vì mỗi luồng card chạy vòng tuần tự, mỗi vòng chờ nạp bộ nhớ rồi mới nhân–cộng. Đã mở vòng 8 phần tử: nạp 8 cặp trước, rồi nhân–cộng **đúng thứ tự cũ** (`mul.rn` rồi `add.rn`, không gộp FMA, không đổi thứ tự cộng) nên kết quả giống hệt từng bit; phần dư (< 8 phần tử) chạy vòng đơn. Đo lại: ~0,6 ms → ~0,15 ms cho bước này. **Nhưng đo trọn vòng (`lock.py`, 16 luồng) vẫn 1.680 câu/giây, trong nhiễu so với 1.760 trước đó**: card dùng chung với ứng dụng khác nên thời gian chờ quét điểm (1–8 ms, dao động) lấn át phần tiết kiệm 0,5 ms. Giữ lại vì đúng bit, rẻ, và có lợi khi card rảnh. Kiểm thử: cả bộ 247 bài đạt; thêm `test_dims_around_the_unrolled_block_match_reference` (chiều 1, 3, 7, 8, 9, 15, 16, 17). **Chưa gối lượt N+1 lên lượt N** (đã phân tích, không làm): cần nhân đôi mọi bộ đệm (`res`, `exact`, `gm`, `q`, `bounds`, `want`) và ô trạng thái lỗi riêng cho mỗi lượt (ô chung bị `begin()` của lượt sau xoá, làm hỏng quy tắc "lỗi chạy chỉ làm hỏng đúng câu của nó"), `d_scores` mỗi đoạn lại dùng chung với bộ nhớ nới ứng viên, và luồng mặc định làm bản chép D2H phải chờ kernel lượt sau. Lợi tối đa ~1,3 lần trên card dùng chung, rủi ro cao; hướng thử tiếp theo là đưa phần đọc khung HTTP sang Rust (đã thử, xem đoạn dưới: không có lợi).
 
-**Đưa phần đọc khung HTTP sang Rust: đã làm, đo, không có lợi nên không giữ (15/12/2026, lượt 4).** Nghi vấn: qua HTTP 16 người hỏi chỉ đạt ~1.130–1.240 câu/giây so với ~1.700 khi gọi thẳng trong tiến trình (−30%), và một lượt trên card tốn 4,2–4,9 ms thay vì 2,7 ms. Nghi do luồng xử lý ổ cắm của Python tranh GIL với luồng đang xếp lệnh card. Đã viết thử một "làn nhanh" (`front.rs`, chỉ dùng thư viện chuẩn): mỗi kết nối một luồng Rust đọc phần đầu và thân theo Content-Length ngoài GIL, gọi Python đúng một lần cho mỗi yêu cầu (cùng `parse_head`, `admit`, `answer`, `observe`), còn yêu cầu lạ (thân chia khúc, `Expect`, phần đầu/thân quá lớn hoặc chậm, sai khung) trả nguyên kết nối cùng byte đã đọc cho vòng phục vụ cũ của Python. Bộ kiểm tra cú pháp và kẻ gửi chậm của `test_server.py` chạy lần lượt với làn bật và tắt đều đạt (32 bài), kể cả từ chối trước khi nhận thân, thân đến chậm, trả chỗ kết nối. **Nhưng thông lượng không tăng**: 200.000 × 768, card, 16 người hỏi, đo xen kẽ bật/tắt: tắt 1.164 và 1.133, bật 1.171 và 1.069 câu/giây; lượt trên card vẫn ~5 ms (tắt 4,5–4,8; bật 5,0–5,3); bộ sưu tập nhỏ (1.000 hàng, CPU) và `health` cũng không nhanh hơn (bật chậm hơn ~5%). Kết luận: phần tranh GIL không đến từ ổ cắm mà từ công việc Python của mỗi yêu cầu (đọc JSON 768 số, đổi sang mảng, dựng câu trả lời) chạy song song với luồng đang giữ khoá card; muốn bỏ nó phải đọc JSON và dựng câu trả lời ngoài Python (hoặc dùng nhị phân `vector_b64`), không phải đổi chỗ đọc ổ cắm. Đã bỏ mã khỏi kho để không giữ độ phức tạp vô ích; bản đã thử (mã, bài kiểm thử, bản vá) lưu ở `H:/SynVec-work/front-lane/`. Các thử nghiệm âm tính khác cùng vấn đề: đặt `sys.setswitchinterval` 0,5 ms / 0,1 ms làm tệ hơn (cả trong tiến trình); đổi `cuLaunchKernel`/`cuMemcpyHtoDAsync` sang `PyDLL` (giữ GIL) không đổi (1.164/1.152 so với 1.242/1.161 câu/giây). Vì vậy đo `bench_http.py` mặc định tắt đệm kết quả (`--cache` để bật) — mỗi người hỏi quay vòng 32 câu nên đệm sẽ chỉ đo tốc độ đọc đệm. Redis HNSW vẫn nhanh hơn 3–6 lần ở 1 triệu vector (tìm gần đúng, còn SynVec tìm chính xác).
+**Đưa phần đọc khung HTTP sang Rust: đã làm, đo, không có lợi nên không giữ (15/12/2026, lượt 4).** Nghi vấn: qua HTTP 16 người hỏi chỉ đạt ~1.130–1.240 câu/giây so với ~1.700 khi gọi thẳng trong tiến trình (−30%), và một lượt trên card tốn 4,2–4,9 ms thay vì 2,7 ms. Nghi do luồng xử lý ổ cắm của Python tranh GIL với luồng đang xếp lệnh card. Đã viết thử một "làn nhanh" (`front.rs`, chỉ dùng thư viện chuẩn): mỗi kết nối một luồng Rust đọc phần đầu và thân theo Content-Length ngoài GIL, gọi Python đúng một lần cho mỗi yêu cầu (cùng `parse_head`, `admit`, `answer`, `observe`), còn yêu cầu lạ (thân chia khúc, `Expect`, phần đầu/thân quá lớn hoặc chậm, sai khung) trả nguyên kết nối cùng byte đã đọc cho vòng phục vụ cũ của Python. Bộ kiểm tra cú pháp và kẻ gửi chậm của `test_server.py` chạy lần lượt với làn bật và tắt đều đạt (32 bài), kể cả từ chối trước khi nhận thân, thân đến chậm, trả chỗ kết nối. **Nhưng thông lượng không tăng**: 200.000 × 768, card, 16 người hỏi, đo xen kẽ bật/tắt: tắt 1.164 và 1.133, bật 1.171 và 1.069 câu/giây; lượt trên card vẫn ~5 ms (tắt 4,5–4,8; bật 5,0–5,3); bộ sưu tập nhỏ (1.000 hàng, CPU) và `health` cũng không nhanh hơn (bật chậm hơn ~5%). Kết luận: phần tranh GIL không đến từ ổ cắm mà từ công việc Python của mỗi yêu cầu chạy song song với luồng đang giữ khoá card. **Đính chính (16/12/2026):** lượt đo này dùng tải `search`, vốn đã gửi vector nhị phân `vector_b64` (không phải mảng JSON 768 số; mảng JSON là tải `search_json`), nên "đọc JSON 768 số" không phải thủ phạm đã đo được. Thân yêu cầu chỉ là vỏ JSON nhỏ chứa một chuỗi base64; phần Python còn lại mỗi yêu cầu là giải base64, tạo mảng, kiểm tra/xếp hàng, dựng JSON trả lời. Đã đo từng bước, xem đoạn "Đo từng bước một yêu cầu" (16/12/2026).
+
+**Đo từng bước một yêu cầu (16/12/2026).** 200.000 × 768, RTX 4070, tải `search` (`vector_b64`), đệm kết quả tắt, `H:/SynVec-work/prof/steps.py 200000`, 2 vòng. Một người hỏi: tìm (card + kết quả) 1,70–1,90 ms mỗi câu; mọi bước khác cộng lại ~0,17 ms: đọc phần đầu 18 µs, kiểm khoá 10, nhận thân 9, đọc vỏ JSON 10, giải base64 12, dựng JSON trả lời 20, ghi số đo 6, gửi trả lời 46. Không bước nào đủ lớn để viết lại bằng Rust mà thấy lợi. 16 người hỏi: qua HTTP 2.465/2.701 câu/giây, cùng xử lý nhưng không qua ổ cắm 3.194/2.918, gọi thẳng `search` 3.630/3.411.
+
+**Thủ phạm lớn là Windows bóp tốc độ tiến trình nền (EcoQoS).** Cùng bài đo, cùng máy, chỉ bỏ lệnh xin chạy đủ tốc độ (`steps.py 200000 --as-is`): HTTP 16 người 1.082/1.146, không ổ cắm 1.484/1.458, gọi thẳng 1.834/1.617; chạy lại bản đủ tốc độ ngay sau đó: HTTP 2.540/2.654. Tức là các mốc "~1.150 qua HTTP, ~1.700 gọi thẳng" ở trên là số đã bị bóp. Kết luận bật/tắt làn Rust so trong cùng điều kiện bị bóp và chưa đo lại ở đủ tốc độ. `bench_http.py` từ nay xin đủ tốc độ cho máy chủ và người hỏi (một lượt kiểm: 1.959 câu/giây, p50 7,3 ms); số `bench_http` cũ trên Windows không so thẳng với số mới.
+
+**`synvec serve` tự xin đủ tốc độ (16/12/2026).** Mặc định bật; tắt bằng `"full_speed": false` trong tệp cấu hình (laptop, muốn tiết kiệm điện). Mã: `synvec/fullspeed.py`, gọi ở đầu `server.serve`; Windows từ chối thì ghi nhật ký và vẫn phục vụ. Đo trên máy chủ thật không bọc gì thêm (`H:/SynVec-work/prof/serve_ab.py`, 200.000 × 768, RTX 4070, 16 người hỏi, 5 giây, xen kẽ 2 vòng): tắt 1.172/1.182 câu/giây (p50 12,3/13,0 ms), bật 2.192/1.708 (p50 6,9/7,8 ms). Chưa đo mức tốn điện thêm. Đã bỏ mã khỏi kho để không giữ độ phức tạp vô ích; bản đã thử (mã, bài kiểm thử, bản vá) lưu ở `H:/SynVec-work/front-lane/`. Các thử nghiệm âm tính khác cùng vấn đề: đặt `sys.setswitchinterval` 0,5 ms / 0,1 ms làm tệ hơn (cả trong tiến trình); đổi `cuLaunchKernel`/`cuMemcpyHtoDAsync` sang `PyDLL` (giữ GIL) không đổi (1.164/1.152 so với 1.242/1.161 câu/giây). Vì vậy đo `bench_http.py` mặc định tắt đệm kết quả (`--cache` để bật) — mỗi người hỏi quay vòng 32 câu nên đệm sẽ chỉ đo tốc độ đọc đệm. Redis HNSW vẫn nhanh hơn 3–6 lần ở 1 triệu vector (tìm gần đúng, còn SynVec tìm chính xác).
+
+**Hai điểm nghẽn ngoài đường đọc thuần (16/12/2026, đã sửa).**
+1. *Ảnh chụp từng chặn mọi câu tìm của bộ đó*, vì `_write_snapshot` giữ `self.lock` suốt lúc ghi tệp, tính CRC và fsync
+   (việc nền chụp mỗi 60 giây nếu có ghi mới, kể cả một hàng). Nay khoá chỉ giữ để chốt trạng thái: chép cờ/cột của các
+   hàng đã có, giữ tham chiếu tới mã 8 bit (hàng dưới `used` không bao giờ bị ghi lại); ghi tệp và fsync chạy ngoài khoá.
+   Tệp `snapshot.bin` giống bản cũ từng byte. Kiểm thử: `tests/test_snapshot_online.py`.
+2. *Ghi lẻ từng không gộp fsync*: mỗi `upsert` một giao dịch SQLite `synchronous=FULL` riêng. Nay các `upsert` đang chờ
+   cùng lúc được ghi chung một giao dịch (tối đa 4.096 hàng), và vẫn chỉ trả lời sau khi đã ghi bền. Hai lời gọi trùng id
+   không vào chung nhóm; cột sai chỉ hỏng lời gọi của nó; giao dịch chung lỗi thì ghi lại từng lời gọi. Kiểm thử:
+   `tests/test_group_commit.py`. Người ghi một mình không nhanh hơn: muốn nhanh thì gửi theo lô.
+
+Số đo, RTX 4070, 768 chiều, gọi trong tiến trình, đủ tốc độ, bản cũ và bản mới chạy xen kẽ:
+
+| | Trước | Sau |
+|---|---|---|
+| Câu tìm chậm nhất khi đang chụp ảnh (1 triệu hàng, 8 luồng hỏi, 2 lượt) | 4.050 / 2.708 ms | **28 / 72 ms** |
+| Câu tìm chậm nhất khi không chụp, để so | 22–39 ms | 13–38 ms |
+| Ghi 1 hàng/lần, 16 người (bộ nhỏ, trung vị 5 lượt) | 1.642 hàng/giây | **7.654 hàng/giây** |
+| Ghi 1 hàng/lần, 16 người (bộ 1 triệu hàng, 2 lượt) | 941 / 910 hàng/giây | **5.203 / 2.773 hàng/giây** |
+| Ghi 1 hàng/lần, 1 người (bộ nhỏ, trung vị 5 lượt) | 1.955 hàng/giây | 1.970 hàng/giây |
+
+Chạy lại: `python -X utf8 stalls.py 1000000` và `python -X utf8 writers_ab.py` trong `H:/SynVec-work/prof` (biến
+`SYNVEC_DIR` chọn bản cần đo). Tốc độ fsync trên máy này dao động gần 5 lần giữa các lúc đo, nên chỉ so các lượt xen kẽ.
+
+**Câu tìm đứng khi dọn và khi nạp lô lớn (16/12/2026, đã giảm).** Đo từng bước thấy các nguyên nhân sau, và cách sửa:
+
+1. *`mmap.flush` của Python trên Windows giữ GIL suốt lúc ghi đĩa*, nên mọi luồng khác đứng (đo: flush 681 ms thì luồng
+   khác đứng 681 ms; `os.fsync` 967 ms chỉ làm luồng khác đứng 3 ms). Đây là phần lớn của cú đứng vài giây khi dọn. Nay
+   gọi `FlushViewOfFile` qua `ctypes` (nhả GIL). Linux vẫn dùng `mmap.flush`, chưa đo trên Linux.
+2. *Nới một đoạn* từng flush cả đoạn và gọi `truncate`, mà trên Windows `truncate` ghi số 0 thật xuống đĩa (384 → 768 MB:
+   flush 145 ms + truncate 237 ms). Nay không flush khi nới, và kéo dài tệp bằng ánh xạ (5 ms, dữ liệu nguyên vẹn).
+   Memmap cũ không bị đóng lúc nới nên khoá `remap` cũ không còn cần.
+3. *Nới xong từng tải lại cả đoạn lên card* trong khi giữ khoá (đoạn 1 triệu chỗ: 949 ms). Nay chép từ vùng cũ sang vùng
+   mới ngay trên card (`Database._grow_on_card`); card không đủ chỗ cho cả hai vùng thì quay về cách tải lại.
+4. *Nén lô sang 8 bit* (73–80 ms mỗi 20.000 hàng) từng chạy trong khoá chỉ mục. Nay lô từ 2.048 hàng được nén trước,
+   song song với giao dịch SQLite.
+5. *Đóng các đoạn cũ sau khi dọn* từng làm trong khoá và có flush. Nay bỏ ngoài khoá, không flush (tệp sắp bị xoá).
+6. *Nạp hàng không có chữ* từng chạy một lệnh `DELETE` trên bảng FTS cho từng hàng (38–60 ms mỗi 20.000 hàng). Nay bảng
+   FTS đang rỗng thì bỏ qua.
+
+Kết quả tìm và tệp ảnh chụp giống bản cũ từng byte (nạp 300.000 × 128, xoá, dọn, trên card; so băm bằng
+`H:/SynVec-work/prof/same_answers.py`). Kiểm thử: `tests/test_stalls.py`; cả bộ 273 bài đạt, 6 bỏ qua.
+
+600.000 × 768, RTX 4070, Windows 11, 8 luồng hỏi, lô 20.000, bản cũ và bản mới chạy xen kẽ, 3 cặp (cặp đầu đo trước khi
+thêm mục 6):
+
+| | Trước (3 lượt) | Sau (3 lượt) |
+|---|---|---|
+| Câu tìm chậm nhất khi đang dọn | 4.869 / 1.130 / 4.389 ms | **703 / 473 / 765 ms** |
+| Câu tìm chậm nhất khi đang nạp lô | 234 / 193 / 224 ms | **96 / 122 / 126 ms** |
+| p99 câu tìm khi đang nạp lô | 187 / 142 / 151 ms | **36 / 60 / 70 ms** |
+| Nạp, không ai hỏi | 20.908 / 25.850 / 25.157 hàng/giây | **36.431 / 26.747 / 31.721 hàng/giây** |
+
+Tốc độ nạp dao động mạnh giữa các lượt (trung vị tăng ~25%); hai dòng độ trễ lớn nhất thì cả ba cặp cùng chiều. Thời gian
+dọn xong không cải thiện ổn định (6,4–13,9 giây so với 6,6–14,9 giây). Đã thử mà không có lợi rõ cho phần SQLite:
+`executemany`, trang 16/32/64 KB (commit nhanh hơn nhưng chèn chậm hơn), cache 256 MB (tối đa ~10%). Chạy lại:
+`python -X utf8 more.py 600000` trong `H:/SynVec-work/prof`, đặt `SYNBIT_ROOT=H:/SynBit` và `SYNVEC_DIR` là bản cần đo.
+
+**Tách luồng dữ liệu và luồng chỉ mục khi nạp: đã thử, không giữ (16/12/2026).** Ý tưởng: SQLite ghi lô sau trong lúc
+lô trước vào chỉ mục. 600.000 × 768, lô 20.000, 3 vòng xen kẽ, trung vị (hàng/giây):
+
+| Kiểu | Trung vị | Từng lượt |
+|---|---|---|
+| 1 người nạp, như hiện tại | 39.300 | 34.900 / 39.300 / 40.400 |
+| 1 người, trả lời ngay sau khi ghi bền, chỉ mục chạy sau | 41.300 (+5%, trong nhiễu) | 41.300 / 41.400 / 38.500 |
+| 4 người nạp, như hiện tại | 35.100 | 35.100 / 36.500 / 26.900 |
+| 4 người, gối lô, vẫn chờ tới khi tìm thấy | 28.800 (không lợi) | 41.200 / 28.000 / 28.800 |
+| Bỏ hẳn phần chỉ mục (trần lợi ích) | 44.900 (+14%) | 37.000 / 44.900 / 46.200 |
+
+Trần chỉ ~14% vì phần lớn thời gian là ghi SQLite; kiểu chạy sau còn làm mất "ghi xong tìm thấy ngay". Muốn nạp nhanh hơn
+nhiều thì phải giảm chính phần ghi dữ liệu. Chạy lại: `python -X utf8 lanes.py` trong `H:/SynVec-work/prof`.
 
 ## 8. So với Milvus, Qdrant, Redis, MongoDB
 

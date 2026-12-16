@@ -352,6 +352,75 @@ class Database:
             self.gpu_used += seg.placed_bytes
             self._place_vectors(seg)
 
+    def grow(self, seg, cap):
+        """Nới đoạn tới `cap` hàng. Đoạn đang nằm trên card và hạn mức đủ chứa cả bản cũ lẫn bản mới thì mã và vector
+        đã có được chép sang vùng mới ngay trong card; không thì bỏ khỏi card rồi chép lại từ máy (chậm hơn nhiều, và
+        câu tìm phải chờ vì người gọi giữ khoá chỉ mục)."""
+        if self.gpu is not None and seg.d_codes is not None:
+            self.unplace_bits(seg)
+            with self.gpu_lock:
+                if seg.d_codes is not None:             # bộ khác có thể vừa lấy chỗ của đoạn này
+                    self._bind()
+                    if self._grow_on_card(seg, cap):
+                        return
+        self.unplace(seg)
+        seg.grow(cap)
+        self.place(seg)
+
+    def _grow_on_card(self, seg, cap):
+        """True nếu đã nới cả trên máy lẫn trên card; False (chưa đổi gì) nếu không đủ chỗ. Gọi dưới khoá card."""
+        import ctypes as C
+        from synbit.cuda import CudaError
+        words, used, old_cap = seg.codes.shape[0], seg.used, seg.cap
+        had_vec = seg.d_vec is not None
+        need = 4 * cap * (words + seg.cols.shape[0] + K.width_for(self.max_batch))
+        vec_bytes = 4 * cap * seg.dim if had_vec else 0
+        if (had_vec and cap * seg.dim >= 2 ** 31) or self.gpu_used + need + vec_bytes > self.budget:
+            return False
+        bufs = []
+        try:
+            for size in (4 * words * cap, 4 * seg.cols.shape[0] * cap, 4 * K.width_for(self.max_batch) * cap):
+                bufs.append(self.gpu.alloc(size))
+            if had_vec:
+                bufs.append(self.gpu.alloc(vec_bytes))
+        except CudaError:
+            for buf in bufs:
+                buf.free()
+            return False
+        cu, ck = self.gpu.cu, self.gpu._ck
+
+        def copy(dst, dst_at, src, src_at, nbytes):
+            if nbytes:
+                ck(cu.cuMemcpyDtoD_v2(C.c_uint64(dst.ptr.value + dst_at), C.c_uint64(src.ptr.value + src_at),
+                                      C.c_size_t(nbytes)))
+
+        try:
+            seg.grow(cap)
+            ck(cu.cuMemsetD8_v2(bufs[0].ptr, C.c_ubyte(0), C.c_size_t(bufs[0].nbytes)))
+            for w in range(words):                      # mã xếp [từ, hàng]: mỗi từ một đoạn liền
+                copy(bufs[0], 4 * w * cap, seg.d_codes, 4 * w * old_cap, 4 * used)
+            bufs[1].upload(seg.cols)
+            if had_vec:
+                copy(bufs[3], 0, seg.d_vec, 0, 4 * used * seg.dim)
+            self.gpu.sync()
+        except BaseException:
+            for buf in bufs:
+                buf.free()
+            raise
+        seg.cap = old_cap                               # vùng cũ được trừ khỏi hạn mức theo sức chứa cũ
+        self._unplace_codes(seg)
+        seg.cap = cap
+        seg.d_codes, seg.d_cols, seg.d_scores = bufs[:3]
+        seg.placed_bytes = need
+        self.gpu_used += need
+        if had_vec:
+            seg.d_vec = bufs[3]
+            self.gpu_used += vec_bytes
+            self.with_vectors.append(seg)
+        else:
+            self._place_vectors(seg)
+        return True
+
     def place_bits(self, col, seg):
         """Đưa chỉ mục 1 bit của đoạn lên card (ở lần tìm nén đầu tiên). Thiếu chỗ thì bỏ vector float32, rồi bỏ chỉ
         mục 8 bit của các đoạn nguội (gần đây không có câu chính xác nào quét tới); vẫn không đủ thì đoạn này được

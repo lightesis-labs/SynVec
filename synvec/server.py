@@ -36,6 +36,8 @@ keep_warm_ms (mặc định 5, 0 = tắt), keep_warm_idle_s (mặc định 10): 
 result_cache (mặc định 4096, 0 = tắt): số kết quả tìm được mỗi bộ sưu tập nhớ lại cho câu hỏi y hệt khi dữ liệu chưa đổi.
 Tìm gần đúng (mặc định tắt), gửi trong thân search/keywords: "coarse": N (xếp sơ bộ bằng chỉ mục 1 bit, chấm lại N
   hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn).
+full_speed (mặc định true): trên Windows, xin không bị bóp tốc độ khi chạy nền (bị bóp thì chậm hơn khoảng một nửa);
+  đặt false nếu muốn tiết kiệm điện. Hệ khác không ảnh hưởng.
 socket_timeout_s: kết nối im lặng quá số giây này bị đóng (đang gửi dở thân thì trả 408).
 503 = bộ sưu tập không mở được hoặc chỉ mục đang chờ dựng lại (thử lại). Lỗi 500 khi ghi có thể là dữ liệu đã bền
 nhưng chưa vào chỉ mục: gửi lại cùng id là an toàn.
@@ -65,6 +67,7 @@ from . import kernels as K
 from . import wire
 from .collection import BadRequest, Unavailable, is_int
 from .database import Database, check_name
+from .fullspeed import full_speed
 from .metrics import CONTENT_TYPE as METRICS_TYPE, Metrics
 from .text import TextSearch
 from .wire import HttpError
@@ -129,6 +132,8 @@ def check_config(cfg):
             raise ValueError(f"{name} phải là số dương")
     if not is_int(cfg.get("max_connections", 1)):
         raise ValueError("max_connections phải là số nguyên")
+    if not isinstance(cfg.get("full_speed", True), bool):
+        raise ValueError("full_speed phải là true hoặc false")
     return cfg
 
 
@@ -503,7 +508,12 @@ class Follower(threading.Thread):
 
 def serve(cfg, ready=None):
     check_config(cfg)
-    tls = wire.tls_context(cfg.get("tls_cert"), cfg.get("tls_key"))    # chứng chỉ sai phải lộ ra trước khi mở dữ liệu
+    if cfg.get("full_speed", True):
+        try:
+            full_speed()
+        except OSError as e:      # chỉ mất tốc độ, máy chủ vẫn phục vụ đúng
+            K.log("không tắt được chế độ bóp tốc độ của Windows, máy chủ có thể chạy chậm:", e)
+    tls =wire.tls_context(cfg.get("tls_cert"), cfg.get("tls_key"))    # chứng chỉ sai phải lộ ra trước khi mở dữ liệu
     text = None
     if "models" in cfg:     # nạp trước CSDL: hạn mức card của chỉ mục tính từ phần còn trống sau khi mô hình đã nạp
         from .models import load

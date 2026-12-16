@@ -43,6 +43,7 @@ lời, chống ghi trùng ký ức, chống đăng ký trùng khuôn mặt).
 import itertools
 import json
 import math
+import ctypes
 import mmap
 import os
 import re
@@ -50,7 +51,8 @@ import struct
 import threading
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -248,6 +250,34 @@ def prefetch_rows(wanted):
         j.result()
 
 
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.FlushViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    _kernel32.FlushViewOfFile.restype = ctypes.c_int
+
+
+def _flush_view(vec):
+    """Đẩy các trang đã ghi qua memmap xuống tệp. Trên Windows mmap.flush của Python giữ GIL suốt lúc ghi đĩa, tức là
+    mọi câu tìm đứng hình cả giây; lời gọi qua ctypes thì nhả GIL."""
+    if os.name != "nt":
+        vec.flush()
+    elif not _kernel32.FlushViewOfFile(vec.ctypes.data, vec.nbytes):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+PACK_AHEAD_ROWS = 2048
+_pack_pool = None
+_pack_pool_lock = threading.Lock()
+
+
+def _packer():
+    global _pack_pool
+    with _pack_pool_lock:
+        if _pack_pool is None:
+            _pack_pool = ThreadPoolExecutor(2, "synvec-pack")
+        return _pack_pool
+
+
 class Segment:
     """Một đoạn chỉ mục. Đoạn cuối lớn dần (gấp đôi) tới segment_rows; bộ sưu tập nhỏ không chiếm chỗ của đoạn đầy."""
 
@@ -292,6 +322,16 @@ class Segment:
 
     def grow(self, cap):
         """Nới sức chứa (đoạn phải đang không nằm trên card). Giữ nguyên các hàng đã có."""
+        size = 4 * cap * self.dim
+        with open(self.path, "r+b") as f:
+            if os.fstat(f.fileno()).st_size < size:
+                if os.name == "nt":             # CreateFileMapping tự nới tệp; truncate trên Windows ghi số 0 thật
+                    mmap.mmap(f.fileno(), size).close()
+                else:
+                    f.truncate(size)
+        # Không flush và không bỏ ánh xạ cũ trước: trang đã ghi vẫn thuộc tệp, ảnh chụp flush + fsync sau. Hàm này
+        # chạy khi đang giữ khoá chỉ mục nên mọi câu tìm chờ nó.
+        vec = np.memmap(self.path, np.float32, mode="r+", shape=(cap, self.dim))
         u = self.used
         ids, cols, codes = self.ids, self.cols, self.codes
         self.ids = np.full(cap, -1, np.int64)
@@ -303,12 +343,14 @@ class Segment:
         if self.bits is not None:
             bits, self.bits = self.bits, np.zeros((self.bits.shape[0], cap), np.uint32)
             self.bits[:, :u] = bits[:, :u]
-        self.vec.flush()
-        self.vec = None
-        with open(self.path, "r+b") as f:
-            f.truncate(4 * cap * self.dim)
-        self.vec = np.memmap(self.path, np.float32, mode="r+", shape=(cap, self.dim))
-        self.cap = cap
+        self.vec, self.cap = vec, cap
+
+    def flush(self):
+        """Đẩy vector đã ghi qua memmap xuống tệp. Gọi được khi không giữ khoá chỉ mục."""
+        vec = self.vec                                      # nới trong lúc flush chỉ thay ánh xạ, không phải chờ
+        if vec is None:
+            raise Unavailable(f"tệp vector {self.path.name} không còn mở")
+        _flush_view(vec)
 
     def ensure_bits(self):
         if self.bits is None:
@@ -317,9 +359,13 @@ class Segment:
             self.bits = bits
 
     def close(self):
-        if self.vec is not None:                            # None: nới hỏng giữa chừng
-            self.vec.flush()
+        if self.vec is not None:
+            _flush_view(self.vec)
             self.vec = None
+
+    def discard(self):
+        """Bỏ ánh xạ của đoạn sắp bị xoá tệp: không flush."""
+        self.vec = None
 
 
 def diverse(vectors, value, k, weight):
@@ -337,6 +383,20 @@ def diverse(vectors, value, k, weight):
         chosen.append(int(left[np.argmax((1.0 - weight) * value[left] - weight * near[left])]))
         free[chosen[-1]] = False
     return chosen
+
+
+MAX_GROUP_ROWS = 4096      # số hàng nhiều nhất gom vào một giao dịch ghi; lô lớn hơn đi một mình
+
+
+class _Write:
+    """Một lời gọi upsert đang chờ tới lượt ghi."""
+
+    def __init__(self, ids, v, cols, texts, keep, ttl_s):
+        self.ids, self.v, self.cols, self.texts, self.keep, self.ttl_s = ids, v, cols, texts, keep, ttl_s
+        self.done, self.seq, self.error = False, None, None
+
+    def part(self, c):
+        return self.ids, self.v, c, self.texts, self.keep
 
 
 def _crc_write(f, data, crc):
@@ -401,6 +461,8 @@ class Collection:
         # thứ tự lấy khoá: maint -> wlock -> lock -> khoá card
         self.maint = threading.RLock()         # ảnh chụp, dọn, đóng: chạy lần lượt
         self.wlock = threading.Lock()          # người ghi: giữ thứ tự seq giữa SQLite và chỉ mục
+        self.turn = threading.Condition()      # hàng chờ của upsert: một luồng ghi cho cả nhóm đang chờ
+        self.queue, self.leading = deque(), False
         self.lock = threading.RLock()          # chỉ mục: tìm, áp thay đổi, chốt dọn
         self.closed = False
         self.stale = None                      # lý do chỉ mục đang lệch kho (None: khớp)
@@ -504,10 +566,11 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         """Số của một nhãn trong câu hỏi; nhãn chưa từng ghi không khớp hàng nào."""
         return self.label_ids.get(name, S.UNKNOWN)
 
-    def _encode(self, rows_cols, m, ttl_s):
+    def _encode(self, rows_cols, m, ttl_s, new=None):
         """Cột của một lô ghi -> (int32[m, ncols], nhãn mới [(số, chuỗi)]). Gọi dưới self.wlock; nhãn mới chỉ được
-        nhớ (_learn_labels) sau khi đã ghi bền."""
-        new = {}
+        nhớ (_learn_labels) sau khi đã ghi bền. new: nhãn mới của các lô đứng trước trong cùng giao dịch, được thêm
+        nhãn của lô này vào."""
+        new = {} if new is None else new
 
         def label_of(name):
             i = self.label_ids.get(name)
@@ -606,7 +669,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
     # ---------- ghi ----------
     def upsert(self, ids, vecs, cols=None, texts=None, ttl_s=None):
         """texts: văn bản đi kèm từng vector (chỉ lưu, không lập chỉ mục); ghi đè một id mà không kèm thì bỏ văn bản cũ.
-        ttl_s: số giây sống (một số cho cả lô hoặc danh sách), chỉ cho bộ tạo với ttl; không đưa thì không hết hạn."""
+        ttl_s: số giây sống (một số cho cả lô hoặc danh sách), chỉ cho bộ tạo với ttl; không đưa thì không hết hạn.
+        Các lời gọi đến cùng lúc được ghi chung một giao dịch (một lần fsync); trả về khi đã ghi bền và tìm thấy được."""
         if self.read_only:
             raise BadRequest("bản sao chỉ đọc")
         ids = clean_ids(ids)
@@ -619,21 +683,127 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         last = {rid: i for i, rid in enumerate(ids)}            # id lặp trong một lô: bản cuối thắng
         keep = sorted(last.values())
         self._heal()
-        with self.wlock:
-            self._check_open()
-            c, new = self._encode(cols, len(v), ttl_s)
-            seqs = self._store_rows(ids, v, c, texts, keep, new)
-        return dict(written=len(keep), seq=seqs[-1] if seqs else self.store.seq)
+        req = _Write(ids, v, cols, texts, keep, ttl_s)
+        self._submit(req)
+        if req.error is not None:
+            raise req.error
+        return dict(written=len(keep), seq=req.seq)
 
-    def _store_rows(self, ids, v, c, texts, keep, new_labels):
-        """Ghi bền rồi áp vào chỉ mục các hàng `keep` của lô. Gọi dưới self.wlock."""
+    def _submit(self, req):
+        """Xếp req vào hàng rồi chờ tới khi có luồng ghi xong nó; không ai đang ghi thì chính luồng này ghi."""
+        with self.turn:
+            self.queue.append(req)
+        try:
+            while True:
+                with self.turn:
+                    self.turn.wait_for(lambda: req.done or not self.leading)
+                    if req.done:
+                        return
+                    self.leading = True
+                try:
+                    with self.wlock:                            # lấy nhóm sau khi có wlock: ai đến trong lúc chờ cũng kịp
+                        self._write_group(self._next_group())
+                finally:
+                    with self.turn:
+                        self.leading = False
+                        self.turn.notify_all()
+        except BaseException:
+            with self.turn:                                     # bị ngắt khi còn trong hàng: không để lại việc vô chủ
+                if req in self.queue:
+                    self.queue.remove(req)
+            raise
+
+    def _next_group(self):
+        """Các lời gọi đầu hàng ghi chung được một giao dịch: theo thứ tự đến, dừng trước lời gọi đụng id đã có trong
+        nhóm (một lần áp chỉ nhận mỗi id một lần) hoặc làm nhóm quá lớn. Gọi dưới self.wlock."""
+        with self.turn:
+            group = [self.queue.popleft()]
+            rows = len(group[0].keep)
+            # lô đầu tiên của bộ sưu tập chốt thang 8 bit từ chính nó, nên đi một mình
+            if self.scale is None or not self.queue or rows >= MAX_GROUP_ROWS:
+                return group
+            seen = {group[0].ids[i] for i in group[0].keep}
+            while self.queue:
+                nxt = self.queue[0]
+                rows += len(nxt.keep)
+                if rows > MAX_GROUP_ROWS:
+                    break
+                own = {nxt.ids[i] for i in nxt.keep}
+                if not seen.isdisjoint(own):
+                    break
+                seen |= own
+                group.append(self.queue.popleft())
+            return group
+
+    def _write_group(self, group):
+        """Ghi một nhóm lời gọi upsert, đặt seq hoặc lỗi cho từng lời gọi. Gọi dưới self.wlock."""
+        try:
+            self._check_open()
+            ready, labels = [], {}
+            for req in group:
+                trial = dict(labels)
+                try:
+                    c, _ = self._encode(req.cols, len(req.v), req.ttl_s, trial)
+                except Exception as e:                          # cột sai của một lời gọi chỉ hỏng lời gọi đó
+                    req.error = e
+                    continue
+                labels = trial
+                ready.append((req, c))
+            if not ready:
+                return
+            before = self.store.seq
+            try:
+                seqs = self._store_rows([req.part(c) for req, c in ready], [(i, name) for name, i in labels.items()])
+            except Exception as e:
+                if len(ready) == 1 or self.store.seq != before:
+                    raise
+                # giao dịch chung đã huỷ, chưa hàng nào được ghi: ghi lại từng lời gọi để lỗi của một bên không lây
+                for req, _ in ready:
+                    self._write_group([req])
+                return
+            for (req, _), own in zip(ready, seqs):
+                req.seq = own[-1]
+        except Exception as e:
+            for req in group:
+                if req.error is None and req.seq is None:
+                    req.error = e
+        finally:
+            for req in group:
+                if req.error is None and req.seq is None:
+                    req.error = Unavailable("lượt ghi bị ngắt giữa chừng")
+                req.done = True
+
+    def _store_rows(self, parts, new_labels):
+        """Ghi bền trong một giao dịch rồi áp vào chỉ mục các hàng `keep` của từng lô. parts: [(ids, vector, cột, văn
+        bản, keep)], không id nào nằm ở hai lô. Trả seq các hàng của từng lô. Gọi dưới self.wlock."""
         if self.scale is None:
-            self._set_scale(float(np.quantile(np.abs(v), 0.999)) or 1.0)
-        seqs, _ = self.store.write([(ids[i], v[i], c[i], texts[i]) for i in keep], [], new_labels)
+            self._set_scale(float(np.quantile(np.abs(parts[0][1]), 0.999)) or 1.0)
+        rows = [(ids[i], v[i], c[i], texts[i]) for ids, v, c, texts, keep in parts for i in keep]
+        if len(rows) >= PACK_AHEAD_ROWS:              # lô lớn: mã hoá trong lúc SQLite ghi đĩa (nó nhả GIL)
+            job = _packer().submit(self._pack, rows)
+            try:
+                seqs, _ = self.store.write(rows, [], new_labels)
+            finally:
+                wait([job])
+            # mã hoá lỗi thì để _apply làm lại: SQLite đã ghi rồi, lỗi phải xảy ra trong _mutating để chỉ mục tự dựng lại
+            packed = None if job.exception() else job.result()
+        else:
+            seqs, _ = self.store.write(rows, [], new_labels)
+            packed = None
         self._learn_labels(new_labels)
         with self.lock:
-            self._apply([(ids[i], seq, False, v[i], c[i]) for i, seq in zip(keep, seqs)])
-        return seqs
+            self._apply([(rid, seq, False, v, c) for (rid, v, c, _), seq in zip(rows, seqs)], packed)
+        out, at = [], 0
+        for part in parts:
+            out.append(seqs[at:at + len(part[4])])
+            at += len(part[4])
+        return out
+
+    def _pack(self, rows):
+        """(vector, cột, mã 8 bit) của các hàng (id, vector, cột, ...), theo đúng thứ tự. Không đụng chỉ mục."""
+        vec = np.asarray(np.stack([r[1] for r in rows]), np.float32)
+        cols = np.asarray(np.stack([r[2] for r in rows]), np.int32).reshape(len(rows), self.ncols)
+        return vec, cols, K.pack_rows(vec, self.scale, self.words)
 
     def add_if_new(self, ids, vecs, min_score, cols=None, texts=None, ttl_s=None, flt=None, same=()):
         """Ghi những vector chưa có: bỏ qua hàng mà id đã tồn tại, hoặc đã có hàng giống (điểm >= min_score) trong số
@@ -704,7 +874,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                     duplicates[rid] = int(best[1])
                 else:
                     keep.append(i)
-            seqs = self._store_rows(ids, v, c, texts, keep, new) if keep else []
+            seqs = self._store_rows([(ids, v, c, texts, keep)], new)[0] if keep else []
         return dict(added=[ids[i] for i in keep], duplicates=duplicates, seq=seqs[-1] if seqs else self.store.seq)
 
     def purge_expired(self):
@@ -793,9 +963,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         si = self.open.get(part)
         seg = self.segments[si] if si is not None else None
         if seg is not None and not seg.sealed and seg.used == seg.cap and seg.cap < self.seg_rows:
-            self.db.unplace(seg)
-            seg.grow(min(self.seg_rows, max(2 * seg.cap, self._first_cap(seg.used + need))))
-            self.db.place(seg)
+            self.db.grow(seg, min(self.seg_rows, max(2 * seg.cap, self._first_cap(seg.used + need))))
         elif seg is None or seg.sealed or seg.used == seg.cap:
             seg = Segment(self.dir / f"vec_g{self.gen}_s{len(self.segments)}.f32", self._first_cap(need), self.dim,
                           self.words, self.ncols, fresh=True)
@@ -839,13 +1007,14 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         if self.part_col is not None and seg.zone is not None and seg.zone[self.part_col, 0] == seg.zone[self.part_col, 1]:
             seg.part = int(seg.zone[self.part_col, 0])
 
-    def _apply(self, changes):
+    def _apply(self, changes, packed=None):
         """Áp thay đổi (id, seq, deleted, vec, cols) vào chỉ mục. Mỗi id xuất hiện nhiều nhất một lần trong một lần
-        gọi (lô ghi đã bỏ id lặp; SQLite giữ một hàng cho mỗi id). Gọi dưới self.lock."""
+        gọi (lô ghi đã bỏ id lặp; SQLite giữ một hàng cho mỗi id). packed: kết quả _pack của các hàng không xoá, nếu
+        người gọi đã tính trước khi lấy khoá. Gọi dưới self.lock."""
         with self._mutating():
-            self._apply_rows(changes)
+            self._apply_rows(changes, packed)
 
-    def _apply_rows(self, changes):
+    def _apply_rows(self, changes, packed):
         if len({c[0] for c in changes}) != len(changes):
             raise ValueError("id lặp trong một lần áp thay đổi")
         dead_by_seg = {}
@@ -868,9 +1037,9 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         n = len(add_ids)
         if n:
             ids = np.array(add_ids, np.int64)
-            vec = np.asarray(np.stack(add_vec), np.float32)
-            cols = np.asarray(np.stack(add_cols), np.int32).reshape(n, self.ncols)
-            codes = K.pack_rows(vec, self.scale, self.words)
+            if packed is None:
+                packed = self._pack(list(zip(add_ids, add_vec, add_cols)))
+            vec, cols, codes = packed
             for part, idx in self._groups(cols, vec):
                 total = n if idx is None else len(idx)
                 at = 0
@@ -1334,28 +1503,30 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             return self._write_snapshot()
 
     def _write_snapshot(self):
+        """Gọi khi giữ maint (không đoạn nào bị đóng hay thay). Khoá chỉ mục chỉ giữ để chốt trạng thái: các hàng dưới
+        `used` không bao giờ bị ghi lại, riêng cols (cờ còn sống) bị xoá/ghi đè sửa tại chỗ nên chép ra; nới đoạn cấp
+        mảng mới nên tham chiếu cũ còn đúng. Ghi tệp, CRC và fsync chạy ngoài khoá, câu tìm không phải chờ đĩa."""
         with self.lock:
-            segs = [(s, s.used) for s in self.segments]
-            caps = [s.cap for s in self.segments]
-            for s, _ in segs:
-                s.vec.flush()
-            header = json.dumps(dict(seq=self.applied_seq, gen=self.gen, dim=self.dim, words=self.words,
-                                     ncols=self.ncols, scale=self.scale, seg_rows=self.seg_rows,
-                                     dead=self.dead, used=[u for _, u in segs], caps=caps,
-                                     clusters=None if self.clusters is None else self.clusters[0],
-                                     parts=[s.part for s, _ in segs])).encode()
-            tmp = self.dir / "snapshot.tmp"
-            with open(tmp, "wb") as f:
-                crc = _crc_write(f, MAGIC + struct.pack("<I", len(header)) + header, 0)
-                for s, u in segs:
-                    for arr in (s.ids[:u], s.cols[:, :u], s.codes[:, :u]):
-                        crc = _crc_write(f, np.ascontiguousarray(arr).tobytes(), crc)
-                f.write(struct.pack("<I", crc))
-                f.flush()
-                os.fsync(f.fileno())
+            segs = [(s, s.used, s.ids, s.cols[:, :s.used].copy(), s.codes) for s in self.segments]
             seq = self.applied_seq
-        for s, _ in segs:
-            _fsync(s.path)
+            header = json.dumps(dict(seq=seq, gen=self.gen, dim=self.dim, words=self.words,
+                                     ncols=self.ncols, scale=self.scale, seg_rows=self.seg_rows,
+                                     dead=self.dead, used=[t[1] for t in segs], caps=[s.cap for s in self.segments],
+                                     clusters=None if self.clusters is None else self.clusters[0],
+                                     parts=[s.part for s in self.segments])).encode()
+        tmp = self.dir / "snapshot.tmp"
+        with open(tmp, "wb") as f:
+            crc = _crc_write(f, MAGIC + struct.pack("<I", len(header)) + header, 0)
+            for _, u, ids, cols, codes in segs:
+                # từng dòng liền nhau: cùng byte như ghi cả mảng theo thứ tự C, không chép hàng trăm MB một lượt
+                for row in (ids[:u], *cols, *codes[:, :u]) if u else ():
+                    crc = _crc_write(f, memoryview(row).cast("B"), crc)
+            f.write(struct.pack("<I", crc))
+            f.flush()
+            os.fsync(f.fileno())
+        for t in segs:
+            t[0].flush()
+            _fsync(t[0].path)
         replace_file(tmp, self.dir / "snapshot.bin")
         _fsync_dir(self.dir)
         self.snap_seq = seq
@@ -1557,7 +1728,10 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 self._check_open()                     # lô ghi hỏng trong lúc dựng: bỏ lượt dọn này
                 swapped = True
                 with self._mutating():
-                    touched = self._swap_generation(new, where, gen)
+                    touched, old = self._swap_generation(new, where, gen)
+            for seg in old:                            # ngoài khoá; tệp của chúng bị xoá ngay sau ảnh chụp
+                seg.discard()
+            del old
             self.snapshot()
             self._remove_stale_files()
             return dict(dead_before=dead_before, dead_after=self.dead, rows=len(self.where), touched=touched)
@@ -1571,7 +1745,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             self.compacting = None
 
     def _swap_generation(self, new, where, gen):
-        """Thay các đoạn cũ bằng thế hệ mới (gọi dưới self.lock); trả về số id bị ghi/xoá trong lúc dựng."""
+        """Thay các đoạn cũ bằng thế hệ mới (gọi dưới self.lock). Trả (số id bị ghi/xoá trong lúc dựng, các đoạn cũ);
+        người gọi đóng các đoạn cũ sau khi nhả khoá."""
         touched = self.compacting
         for rid in touched:                            # chỉnh các id bị ghi/xoá trong lúc dựng
             spot = where.pop(rid, None)
@@ -1593,9 +1768,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             moved.append((rid, self.applied_seq, False, np.array(o.vec[p]), o.cols[1:, p].copy()))
         self.compacting = None
         self._apply(moved)
-        for seg in old:
-            seg.close()
-        return len(touched)
+        return len(touched), old
 
     def _build_generation(self, plan, gen, new):
         """Chép các hàng sống vào các đoạn thế hệ gen (thêm vào `new`); trả về id -> (đoạn, hàng). Có chia nhóm thì

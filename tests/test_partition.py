@@ -286,7 +286,7 @@ class TestPartitionOverNetwork(unittest.TestCase):
         while time.time() < deadline:
             try:
                 follower = self.follower.db.get("a", "kb")
-                if follower.store.seq >= 300:
+                if follower.info()["seq"] >= 300:        # seq của chỉ mục; store.seq tăng trước khi chỉ mục có hàng
                     break
             except KeyError:
                 pass

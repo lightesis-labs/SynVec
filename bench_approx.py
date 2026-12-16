@@ -8,7 +8,6 @@ hệt từng bit ở cùng cấu hình; script tự kiểm và in "identical". K
 Số thô in ra JSON và ghi vào --out.
 """
 import argparse
-import ctypes
 import json
 import os
 import shutil
@@ -22,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import synvec_paths  # noqa: E402,F401
 from synvec import Database, native  # noqa: E402
+from synvec.fullspeed import full_speed  # noqa: E402
 from synvec.server import auto_gpu  # noqa: E402
 
 K = 10
@@ -29,18 +29,6 @@ EXACT = ("exact", {})
 FLAT = [EXACT] + [(f"coarse={n}", dict(coarse=n)) for n in (100, 500, 2000)]
 CLUSTERED = [EXACT] + [(f"probe={p}", dict(probe=p)) for p in (4, 16, 64)] + [("probe=16 coarse=500",
                                                                                dict(probe=16, coarse=500))]
-
-
-def full_speed():
-    """Windows dồn tiến trình nền đang tải sang nhân tiết kiệm điện: xin chạy đủ tốc độ, nếu không số đo sai."""
-    if os.name != "nt":
-        return
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    kernel32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
-    state = (ctypes.c_ulong * 3)(1, 1, 0)        # phiên bản, điều khiển tốc độ thực thi, tắt bóp
-    if not kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4, state, ctypes.sizeof(state)):
-        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def unit(x):
