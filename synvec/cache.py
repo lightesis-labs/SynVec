@@ -10,6 +10,23 @@ import threading
 from collections import OrderedDict
 
 
+_ATOMS = (str, int, float, bool, bytes, type(None))
+
+
+def _clone(x):
+    """Bản sao sâu của kết quả (dict/list/tuple của số, chữ...), nhanh hơn copy.deepcopy ~5 lần; kiểu lạ thì deepcopy."""
+    t = type(x)
+    if t in _ATOMS:
+        return x
+    if t is dict:
+        return {k: _clone(v) for k, v in x.items()}
+    if t is list:
+        return [_clone(v) for v in x]
+    if t is tuple:
+        return tuple(_clone(v) for v in x)
+    return copy.deepcopy(x)
+
+
 class ResultCache:
     def __init__(self, entries):
         self.entries = int(entries)
@@ -27,13 +44,13 @@ class ResultCache:
             self.items.move_to_end(key)
             self.hits += 1
             found = entry[1]
-        return copy.deepcopy(found)
+        return _clone(found)
 
     def put(self, key, version, current, value):
         """Cất bản sao của kết quả tính ở phiên bản `version`; bỏ qua nếu `current` (phiên bản bây giờ) đã khác."""
         if version != current:
             return
-        stored = copy.deepcopy(value)
+        stored = _clone(value)
         with self.lock:
             self.items[key] = (version, stored)
             self.items.move_to_end(key)

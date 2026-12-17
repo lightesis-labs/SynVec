@@ -201,8 +201,8 @@ class Client:
 
     def search(self, name, vector=None, k=10, filter=None, refine=True, text=None, **options):
         """Gửi vector, text, hoặc cả hai (tìm theo vector, xếp hạng lại theo text). options: rerank, candidates,
-        with_text, min_score, group_by, diversity, exclude_ids, program, args, và hai cách tìm gần đúng coarse (qua
-        chỉ mục 1 bit), probe (chỉ quét vài cụm)."""
+        with_text, min_score, group_by, diversity, exclude_ids, program, args, và ba cách tìm gần đúng coarse (qua
+        chỉ mục 1 bit), probe (chỉ quét vài cụm), graph (đi đồ thị, sau build_graph)."""
         body = dict(search_options(options), k=k, filter=plain(filter), refine=refine)
         if vector is not None:
             body["vector_b64"] = b64(np.asarray(vector, np.float32)[None])
@@ -236,6 +236,11 @@ class Client:
     def cluster(self, name, clusters=None, groups=None):
         """Gom cụm để tìm với probe (quyền admin). clusters None: tự chọn theo số hàng; 0: bỏ gom cụm."""
         return self.call("POST", self._col(name, "cluster"), dict(clusters=clusters, groups=groups))
+
+    def build_graph(self, name, drop=False):
+        """Dựng chỉ mục đồ thị trên card để tìm với graph (quyền admin); drop=True: gỡ. Dựng lâu hơn timeout mặc
+        định với bộ lớn (1 triệu hàng khoảng 2-3 phút) nên tăng timeout của Client."""
+        return self.call("POST", self._col(name, "graph"), dict(drop=drop))["graph"]
 
     def backup(self, name, label=None):
         return self.call("POST", self._col(name, "backup"), dict(label=label))

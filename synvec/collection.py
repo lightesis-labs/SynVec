@@ -2,7 +2,9 @@
 
 Thư mục của bộ sưu tập:
   data.db              SQLite: meta + rows (nguồn sự thật)
+  vectors_<G>.bin      vector float32 của các lô lớn, data.db trỏ vào đây (cũng là nguồn sự thật, xem store.py)
   snapshot.bin         ảnh chụp chỉ mục ở một seq (CRC32; hỏng thì dựng lại từ SQLite)
+  graph.bin            chỉ mục đồ thị, nếu đã dựng (CRC32; không khớp dữ liệu thì bỏ, phải dựng lại)
   vec_g<G>_s<I>.f32    vector float32 của đoạn I, thế hệ G (để chấm lại; hệ điều hành tự giữ phần nóng trong RAM)
 
 Đoạn: đoạn cuối lớn dần (gấp đôi, từ segment_rows/64) tới segment_rows (mặc định 2^20, nên 1 triệu hàng là
@@ -59,6 +61,7 @@ from pathlib import Path
 import numpy as np
 
 from . import clusters, native
+from . import graph as G
 from . import kernels as K
 from . import programs as P
 from . import schema as S
@@ -143,6 +146,13 @@ def _option_key(x):
     raise TypeError(type(x).__name__)
 
 
+def _present(segs, count):
+    """Các chỉ số đoạn có mặt trong segs."""
+    if count == 1:
+        return (0,) if len(segs) else ()
+    return np.flatnonzero(np.bincount(segs, minlength=count))
+
+
 def exact_dot(rows, q64, step=32):
     """Tích vô hướng float64 của từng hàng với q64, cộng lần lượt theo chiều (đúng như tests/reference.py).
 
@@ -172,6 +182,7 @@ class Query(Job):
         self.skip = {}                              # id(đoạn) -> các hàng bị loại, tính lúc quét
         self.min_score, self.group, self.diversity = min_score, group, diversity
         self.bits = None
+        self.graph = None                           # độ dài danh sách khi xin tìm qua đồ thị (gần đúng)
         if coarse is not None:                      # chỉ mục 1 bit: lấy đúng một lượt `coarse` hàng, không nới
             self.bits = K.query_bits(code)
             self.first = self.c_max = max(coarse, k)
@@ -399,6 +410,17 @@ class _Write:
         return self.ids, self.v, c, self.texts, self.keep
 
 
+def _node_data(segments, nodes):
+    """id và mã [words, n] của các nút đồ thị; nodes[i]: vị trí các nút trong segments[i]."""
+    ids = np.concatenate([s.ids[p] for s, p in zip(segments, nodes)])
+    codes = np.concatenate([s.codes[:, p] for s, p in zip(segments, nodes)], axis=1)
+    return ids, np.ascontiguousarray(codes)
+
+
+def _node_check(ids, codes):
+    return [crc32_of(memoryview(a).cast("B")) for a in (ids, codes)]
+
+
 def _crc_write(f, data, crc):
     f.write(data)
     return zlib.crc32(data, crc)
@@ -478,6 +500,8 @@ class Collection:
         self.snap_seq = 0
         self.recovery = {}
         self.compacting = None                 # danh sách id bị đụng trong lúc dọn
+        self.graph = None                      # chỉ mục đồ thị trên card (graph.py): build_graph hoặc nạp từ đĩa
+        self.graph_save_error = None
         self._open_index()
 
     def _check_open(self):
@@ -534,7 +558,173 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                         partition_by=self.meta.get("partition_by"), skipped_scans=self.skipped, swaps=self.swaps,
                         embedder=self.meta.get("embedder"), resident_bit_segments=bit_resident,
                         clusters=0 if self.clusters is None else len(self.clusters[1]),
-                        cpu_scan="numpy" if native.load() is None else "native", result_cache=self.cache.stats())
+                        cpu_scan="numpy" if native.load() is None else "native", result_cache=self.cache.stats(),
+                        graph=self._graph_info())
+
+    # ---------- chỉ mục đồ thị (gần đúng) ----------
+    def _graph_info(self):
+        """None: chưa có đồ thị. new_rows: hàng ghi sau khi dựng (được chấm thẳng); usable False: phải dựng lại."""
+        if self.graph is None:
+            return None
+        tail = self.graph.tail(self.segments)
+        return dict(rows=self.graph.n, new_rows=None if tail is None else len(tail[1]), usable=tail is not None,
+                    card_mb=self.graph.nbytes >> 20, saved=self.graph_save_error is None,
+                    save_error=self.graph_save_error)
+
+    def build_graph(self):
+        """Dựng (lại) chỉ mục đồ thị trên card để tìm với `graph=` nhanh hơn, GẦN ĐÚNG; mặc định tìm vẫn chính xác.
+        Cần card; thời gian tăng theo bình phương số hàng (1 triệu hàng 768 chiều: khoảng 2-3 phút trên RTX 4070).
+        Đồ thị được ghi xuống đĩa, mở lại không phải dựng. Ghi và tìm vẫn chạy trong lúc dựng."""
+        if self.db.gpu is None:
+            raise BadRequest("chỉ mục đồ thị cần card NVIDIA")
+        self._heal()
+        with self.maint:                        # không cho dọn / đóng chen vào giữa lúc dựng
+            with self.lock:
+                self._check_open()
+                segments = list(self.segments)
+                used = [s.used for s in segments]
+                live = [np.flatnonzero(s.cols[0, :u] == 1) for s, u in zip(segments, used)]
+                n = sum(len(p) for p in live)
+                if n <= G.KNN:
+                    raise BadRequest(f"cần hơn {G.KNN} hàng mới dựng được đồ thị")
+                seg = np.repeat(np.arange(len(segments), dtype=np.int32), [len(p) for p in live])
+                ids, codes = _node_data(segments, live)
+                built = G.Graph(segments, used, seg, np.concatenate(live), self.words)
+                self._forget_graph()            # bỏ đồ thị cũ trước; trong lúc dựng thì tìm chính xác
+            edges = self.db.build_graph(built, codes)
+            error = self._save_graph(built, edges, _node_check(ids, codes))
+            with self.lock:
+                self.graph_save_error = error
+                self.graph = built
+                self.version += 1               # kết quả đã đệm theo đường chính xác được tính lại
+                return self._graph_info()
+
+    def drop_graph(self):
+        with self.maint, self.lock:
+            self._check_open()
+            self._forget_graph()
+            self.version += 1
+
+    def _drop_graph(self):
+        """Nhả đồ thị trên card, giữ tệp cho lần mở sau. Gọi dưới self.lock."""
+        if self.graph is not None:
+            self.db.free_graph(self.graph)
+            self.graph = None
+
+    def _forget_graph(self):
+        """Bỏ hẳn đồ thị: cả trên card lẫn trên đĩa. Gọi dưới self.lock."""
+        self._drop_graph()
+        (self.dir / "graph.bin").unlink(missing_ok=True)
+
+    def _save_graph(self, built, edges, check):
+        """Ghi đồ thị xuống đĩa (gọi khi giữ maint). Trả None, hoặc lý do không ghi được: đồ thị vẫn dùng được."""
+        try:
+            # chụp trước: vị trí các nút chỉ chắc chắn còn nguyên sau khi mở lại nếu ảnh chụp đã chứa chúng
+            if not self.stale and self.applied_seq > self.snap_seq:
+                self._write_snapshot()
+            tmp = self.dir / "graph.tmp"
+            with open(tmp, "wb") as f:
+                G.dump(f, built, edges, check)
+                f.flush()
+                os.fsync(f.fileno())
+            replace_file(tmp, self.dir / "graph.bin")
+            _fsync_dir(self.dir)
+        except OSError as e:
+            K.log(self.name, f"không ghi được đồ thị: {e}")
+            return str(e)
+        return None
+
+    def _load_graph(self):
+        """Nạp đồ thị đã ghi (gọi dưới self.lock, sau khi phát lại kho). Trả câu báo tình trạng cho recovery."""
+        if self.db.gpu is None:
+            return "không có card: giữ tệp, chưa nạp"
+        path = self.dir / "graph.bin"
+        try:
+            h, seg, pos, edges = G.parse(path.read_bytes())
+            used = h["used"]
+            segments = self.segments[:len(used)]
+            if h["words"] != self.words or len(segments) < len(used) or any(s.used < u for s, u in zip(segments, used)):
+                raise ValueError("đồ thị không khớp các đoạn")
+            nodes = np.split(pos, np.cumsum(np.bincount(seg, minlength=len(used)))[:-1])
+            for s, u, p in zip(segments, used, nodes):
+                if not np.isin(np.flatnonzero(s.cols[0, :u] == 1), p).all():
+                    raise ValueError("có hàng không nằm trong đồ thị")
+            ids, codes = _node_data(segments, nodes)
+            if _node_check(ids, codes) != h["check"]:
+                raise ValueError("dữ liệu các nút đã khác lúc dựng")
+            built = G.Graph(segments, used, seg, pos, self.words)
+            if built.tail(self.segments) is None:
+                raise ValueError("quá nhiều hàng mới")
+            self.db.load_graph(built, codes, edges)
+        except (ValueError, KeyError) as e:
+            K.log(self.name, f"bỏ đồ thị đã lưu: {e}")
+            path.unlink()
+            return f"bỏ đồ thị đã lưu, cần dựng lại: {e}"
+        except (BadRequest, OSError) as e:          # card hết chỗ, lỗi đọc đĩa: tệp vẫn tốt, để lần mở sau
+            K.log(self.name, f"chưa nạp được đồ thị: {e}")
+            return f"chưa nạp được đồ thị: {e}"
+        self.graph, self.graph_save_error = built, None
+        return "đã nạp"
+
+    def _answer_graph(self, batch):
+        """Trả lời qua đồ thị (gọi dưới self.lock); trả các câu phải đi đường chính xác."""
+        tail = None if self.graph is None else self.graph.tail(self.segments)
+        if tail is None:
+            if self.graph is not None:          # đoạn đã bị thay hoặc quá nhiều hàng mới: đồ thị hết dùng được
+                try:
+                    self._forget_graph()
+                except OSError as e:            # không làm hỏng câu tìm; tệp cũ sẽ bị loại khi đối chiếu lúc mở
+                    K.log(self.name, f"chưa xoá được tệp đồ thị: {e}")
+            return batch
+        g, (tail_seg, tail_pos) = self.graph, tail
+        cols = [s.cols for s in self.segments]
+        rest = []
+        ready = []                              # (câu, đoạn, vị trí, id) của ứng viên còn lại
+        for size in sorted({a.graph for a in batch}):
+            asks = [a for a in batch if a.graph == size]
+            found = self.db.search_graph(g, np.stack([a.qcode for a in asks]), size)
+            for ask, nodes in zip(asks, found):
+                nodes = nodes[nodes >= 0]
+                segs = np.concatenate((g.seg[nodes], tail_seg))
+                pos = np.concatenate((g.pos[nodes], tail_pos))
+                keep, ids = np.ones(len(pos), bool), np.empty(len(pos), np.int32)
+                for s in _present(segs, len(self.segments)):
+                    at = slice(None) if len(self.segments) == 1 else np.flatnonzero(segs == s)
+                    p = pos[at]
+                    ids[at] = self.segments[s].ids[p]
+                    keep[at] = cols[s][0, p] == 1                  # hàng đã xoá hoặc bị ghi đè
+                    skip = ask.skip.get(id(self.segments[s]))
+                    if skip is not None:
+                        keep[at] &= ~np.isin(p, skip)
+                if int(keep.sum()) < min(ask.k, len(self.where)):   # xoá / loại quá nhiều: đồ thị không đủ kết quả
+                    rest.append(ask)
+                    continue
+                ask.c = ask.c_max = int(keep.sum())
+                ready.append((ask, segs[keep], pos[keep], ids[keep]))
+        scores = self._graph_scores(ready)
+        for i, (ask, segs, pos, ids) in enumerate(ready):
+            if scores is None:                  # vector không nằm trên card: chấm lại trên máy, ngay dưới khoá
+                self._settle(ask, cols, pos, ids, segs)
+            else:                               # đã có điểm: người hỏi tự chốt ngoài khoá như đường chính xác
+                ask.pending = ([(pos, np.zeros(len(pos), np.int32), ids, segs, scores[i])], cols)
+        return rest
+
+    def _graph_scores(self, ready):
+        """Điểm float64 card chấm cho ứng viên đồ thị của từng câu, theo đúng thứ tự ứng viên; None nếu có đoạn
+        cần đến mà vector không trên card."""
+        if not ready or any(self.segments[s].d_vec is None
+                            for s in _present(np.concatenate([r[1] for r in ready]), len(self.segments))):
+            return None
+        q64 = np.stack([ask.q64 for ask, *_ in ready])
+        out = [np.empty(len(pos)) for _, _, pos, _ in ready]
+        for s in _present(np.concatenate([r[1] for r in ready]), len(self.segments)):
+            at = [np.flatnonzero(segs == s) for _, segs, _, _ in ready]
+            got = self.db.rerank_rows(self.segments[s], [r[2][a] for r, a in zip(ready, at)], q64)
+            if got is None:
+                return None
+            for score, a, values in zip(out, at, got):
+                score[a] = values
+        return out
 
     # ---------- kiểm tra đầu vào ----------
     def _clean_vectors(self, vecs):
@@ -1094,20 +1284,20 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         return len(clean)
 
     # ---------- tìm ----------
-    def search(self, q, k=10, flt=None, refine=True, coarse=None, probe=None, **options):
-        """coarse, probe: tìm gần đúng (mặc định tắt), xem đầu tệp. options: min_score, group_by, diversity,
+    def search(self, q, k=10, flt=None, refine=True, coarse=None, probe=None, graph=None, **options):
+        """coarse, probe, graph: tìm gần đúng (mặc định tắt), xem đầu tệp. options: min_score, group_by, diversity,
         exclude_ids, program, args (xem _options)."""
         v = self._clean_vectors(q)
         if len(v) != 1:
             raise BadRequest("search nhận đúng một vector; nhiều câu thì dùng search_many")
-        return self._ask(v, k, flt, refine, coarse, probe, **options)[0]
+        return self._ask(v, k, flt, refine, coarse, probe, graph, **options)[0]
 
-    def search_many(self, qs, k=10, flt=None, refine=True, coarse=None, probe=None, **options):
+    def search_many(self, qs, k=10, flt=None, refine=True, coarse=None, probe=None, graph=None, **options):
         """Nhiều câu cùng k, bộ lọc và tuỳ chọn; được gộp như khi nhiều người hỏi cùng lúc. Trả danh sách kết quả."""
         if not len(qs):
-            self._check_approx(coarse, probe)
+            self._check_approx(coarse, probe, graph)
             return []
-        return self._ask(self._clean_vectors(qs), k, flt, refine, coarse, probe, **options)
+        return self._ask(self._clean_vectors(qs), k, flt, refine, coarse, probe, graph, **options)
 
     @staticmethod
     def _clean_score(name, x):
@@ -1231,15 +1421,17 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         except KeywordError as e:
             raise BadRequest(str(e)) from None
 
-    def _check_approx(self, coarse, probe):
-        for name, value in (("coarse", coarse), ("probe", probe)):
+    def _check_approx(self, coarse, probe, graph=None):
+        for name, value in (("coarse", coarse), ("probe", probe), ("graph", graph)):
             if value is not None and (not is_int(value) or value < 1):
                 raise BadRequest(f"{name} phải là số nguyên dương")
         if probe is not None and self.clusters is None:
             raise BadRequest(f"bộ sưu tập {self.name} chưa gom cụm nên không dùng được probe")
+        if graph is not None and (coarse is not None or probe is not None):
+            raise BadRequest("graph không dùng cùng coarse hay probe")
 
-    def _ask(self, vectors, k, flt, refine, coarse=None, probe=None, **options):
-        self._check_approx(coarse, probe)
+    def _ask(self, vectors, k, flt, refine, coarse=None, probe=None, graph=None, **options):
+        self._check_approx(coarse, probe, graph)
         if not is_int(k):
             raise BadRequest("k phải là số nguyên")
         extra, program = self._options(coarse, **options)
@@ -1252,11 +1444,20 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         if program is not None:
             extra["rank"] = P.Rank(program[0], program[1], self.scale)
 
-        def run(todo):
-            return self._run([Query(v, K.query_code(v, self.scale, self.words), bounds, k, refine, coarse, probe,
-                                    residual=residual, **extra) for v in todo])
+        # đồ thị chỉ phục vụ câu không có bộ lọc / xếp hạng riêng / gộp nhóm; câu khác đi đường chính xác
+        size = None
+        if (graph is not None and flt is None and program is None and not self.schema.ttl and k <= G.MAX_SIZE
+                and "group" not in extra and extra.get("diversity") is None):
+            size = min(G.MAX_SIZE, max(G.MIN_SIZE, k, int(graph)))
 
-        keys = self._cache_keys(vectors, k, flt, refine, coarse, probe, options)
+        def run(todo):
+            asks = [Query(v, K.query_code(v, self.scale, self.words), bounds, k, refine, coarse, probe,
+                          residual=residual, **extra) for v in todo]
+            for ask in asks:
+                ask.graph = size
+            return self._run(asks)
+
+        keys = self._cache_keys(vectors, k, flt, refine, coarse, probe, dict(options, graph=size))
         if keys is None:
             return run(vectors)
         version = self.version              # đọc trước khi tính: ghi chen vào thì kết quả này không được cất
@@ -1317,6 +1518,9 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 if at is not None:
                     spots.setdefault(at[0], []).append(at[1])
             ask.skip = {id(self.segments[si]): np.sort(np.array(at, np.int32)) for si, at in spots.items()}
+        near = [a for a in batch if a.graph is not None]
+        if near:
+            batch = [a for a in batch if a.graph is None] + self._answer_graph(near)
         for group in ([a for a in batch if a.bits is None], [a for a in batch if a.bits is not None]):
             if not group:
                 continue
@@ -1362,10 +1566,16 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
 
     def _finish(self, ask, part, cols):
         """Gộp ứng viên các đoạn của một câu rồi chốt kết quả. Ứng viên đủ cho mọi lần nới c nên không gọi card nữa.
-        Chỉ được gọi ngoài self.lock khi mọi phần đã có điểm float32 (không phải đọc vector của đoạn)."""
-        found = self._merge(part, ask.c_max)
-        while not self._settle(ask, cols, *found):
-            pass
+        Chỉ được gọi ngoài self.lock khi mọi phần đã có điểm float32 (không phải đọc vector của đoạn). Không xếp cả
+        c_max hàng: xếp 2c (đủ cho một lần nới, thường gặp), nới quá thì gộp lại. (điểm, id) là thứ tự toàn phần
+        nên mỗi lần đều là đúng tiền tố của bảng đầy đủ."""
+        limit = 0
+        while True:
+            if ask.c > limit:
+                limit = min(2 * ask.c, ask.c_max)
+                found = self._merge(part, limit)
+            if self._settle(ask, cols, *found):
+                return
 
     def _card_candidates(self, batch, live):
         """Với mỗi câu: phần ứng viên của từng đoạn (chưa gộp), đủ cho c tối đa, kèm điểm float32 nếu card đã chấm
@@ -1385,16 +1595,25 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
     @staticmethod
     def _merge(part, limit=None):
         """Gộp ứng viên (pos, điểm 8 bit, id, đoạn[, điểm float32]) của các đoạn, xếp (điểm 8 bit giảm, id tăng).
-        limit: chỉ cần `limit` hàng đầu (c không bao giờ vượt c_max); bỏ hàng có điểm dưới điểm thứ `limit`, giữ
-        mọi hàng đồng điểm với nó nên thứ tự (điểm, id) của phần giữ lại không đổi."""
+        limit: chỉ trả đúng `limit` hàng đầu của thứ tự đó (id khác nhau nên thứ tự là toàn phần)."""
         if not part:
             return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0, np.int32)
-        pos, val, ids, segs, *exact = (None if a[0] is None else np.concatenate(a) for a in zip(*part))
-        if limit is not None and len(val) > limit:
-            keep = np.flatnonzero(val >= np.partition(val, len(val) - limit)[len(val) - limit])
-            pos, val, ids, segs = pos[keep], val[keep], ids[keep], segs[keep]
-            exact = [None if e is None else e[keep] for e in exact]
-        order = np.lexsort((ids, -val.astype(np.int64)))
+        if len(part) == 1:                           # một đoạn: không cần nối (tránh chép mảng)
+            pos, val, ids, segs, *exact = part[0]
+        else:
+            pos, val, ids, segs, *exact = (None if a[0] is None else np.concatenate(a) for a in zip(*part))
+        n = len(val)
+        limit = n if limit is None else min(limit, n)
+        # một khoá int64 (−điểm, id) thay lexsort hai khoá: điểm là int32, id không âm dưới 2^31 thì vừa 63 bit
+        if n and int(ids.min()) >= 0 and int(ids.max()) < 1 << 31:
+            key = (~val.astype(np.int64) << 32) | ids.astype(np.int64)      # ~v = -v-1: giảm theo điểm, không tràn
+            if limit < n:
+                order = np.argpartition(key, limit - 1)[:limit]
+                order = order[np.argsort(key[order])]
+            else:
+                order = np.argsort(key)
+        else:
+            order = np.lexsort((ids, -val.astype(np.int64)))[:limit]
         return (pos[order], ids[order], segs[order], *(e[order] for e in exact if e is not None))
 
     def _settle(self, ask, cols, pos, ids, segs, exact=None):
@@ -1602,6 +1821,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
         self.applied_seq = self.snap_seq = h["seq"]
 
     def _drop_index(self):
+        if getattr(self, "graph", None) is not None:      # mở bộ hỏng gọi tới đây khi chưa có thuộc tính
+            self._drop_graph()
         for seg in self.segments:
             self.db.unplace(seg)
             seg.close()
@@ -1631,6 +1852,8 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             replayed = self._replay(self.applied_seq)
             self._remove_stale_files()
             self.recovery = dict(method=how, replayed=replayed, reason=reason)
+            if (self.dir / "graph.bin").exists():
+                self.recovery["graph"] = self._load_graph()
 
     def _replay(self, since):
         conn = self.store.read_conn()
@@ -1858,6 +2081,14 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
             finally:
                 conn.close()
 
+    def reclaim(self, force=False):
+        """Trả lại chỗ đĩa của vector không còn hàng nào dùng (tệp vectors_*.bin). Tự chạy ở luồng nền khi đáng làm;
+        force=True thì làm ngay. True nếu đã gom."""
+        with self.maint:
+            if self.closed:
+                return False
+            return self.store.reclaim(len(self.where), force)
+
     def close(self, snapshot=True):
         with self.maint, self.wlock:
             if self.closed:
@@ -1866,6 +2097,7 @@ name=self.name, dim=self.dim, columns=self.columns, normalize=bool(self.meta.get
                 self._write_snapshot()
             with self.lock:
                 self.closed = True
+                self._drop_graph()
                 for seg in self.segments:
                     self.db.unplace(seg)
                     seg.close()

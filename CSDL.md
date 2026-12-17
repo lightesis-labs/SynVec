@@ -87,7 +87,8 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 
 ## 3. Cơ chế (ngắn gọn)
 
-- **Nguồn sự thật** là `data.db` (SQLite). Chỉ mục 8 bit và `snapshot.bin` chỉ là bản dựng lại được.
+- **Nguồn sự thật** là `data.db` (SQLite) cùng các tệp `vectors_*.bin` cạnh nó (vector của những lô ghi lớn). Chép tay dữ
+  liệu đi nơi khác thì phải chép cả hai. Chỉ mục 8 bit, `vec_*.f32` và `snapshot.bin` chỉ là bản dựng lại được.
 - **Mở lại sau khi bị tắt đột ngột:** đọc ảnh chụp (có kiểm CRC32) rồi áp các thay đổi mới hơn từ SQLite. Ảnh
   chụp hỏng hoặc không khớp thì dựng lại từ đầu.
 - **Tìm:** chấm nhanh bằng điểm 8 bit để lấy ứng viên, rồi chấm lại bằng số thực 32 bit. Nếu kết quả cuối nằm
@@ -113,7 +114,7 @@ Hoặc dùng thẳng trong chương trình, không qua mạng: `synvec.Database(
 - **Đoạn nóng lên card:** mỗi đoạn có "độ nóng" (số câu hỏi quét nó, giảm dần). Cứ 8 lượt trả lời, nếu một đoạn nằm ngoài
   card nóng gấp đôi (cộng 4) một đoạn đang trong card thì hai đoạn đổi chỗ (một đoạn nóng mỗi lần, để khỏi đổi qua đổi lại).
   Kết quả không đổi; chỉ đỡ phải chép đoạn lên card ở mỗi câu hỏi. Chỉ đổi chỗ trong cùng một bộ sưu tập.
-### Hai cách tìm gần đúng (mặc định tắt, người hỏi tự chọn từng câu)
+### Ba cách tìm gần đúng (mặc định tắt, người hỏi tự chọn từng câu)
 
 Không chọn gì thì kết quả y như trước. Đã chọn thì card, chép tạm và CPU vẫn cho kết quả giống hệt nhau, nhưng có thể
 **sót** vài hàng đáng lẽ lọt vào top k. Số đo độ đúng và tốc độ: mục 7.
@@ -132,13 +133,44 @@ Không chọn gì thì kết quả y như trước. Đã chọn thì card, chép
   lớn. Trên card mỗi đoạn tốn vài lần gọi card, nên 250 đoạn nhỏ làm tìm chính xác chậm tới 180 ms; gộp còn 16 đoạn thì
   còn 22 ms, và `probe` còn quét nhanh hơn và đúng hơn (quét cả đoạn chứa cụm được chọn). Hợp với card; CPU thì
   đoạn nhỏ lại hơi tốt hơn. Mặc định: mỗi cụm một đoạn. Số đo: mục 7.
-- Dùng cả hai cùng lúc được (`probe` thu hẹp số cụm, `coarse` xếp sơ bộ trong các cụm đó).
+- Dùng cả hai cùng lúc được (`probe` thu hẹp số cụm, `coarse` xếp sơ bộ trong các cụm đó). `graph` thì không dùng cùng.
+- **`graph=L` (chỉ mục đồ thị trên card, kiểu CAGRA, 17/12/2026).** Quản trị gọi một lần `build_graph()` (HTTP:
+  `POST .../graph {}`; bỏ bằng `{"drop": true}`). Mỗi hàng nối tới 32 hàng gần nó; câu tìm đi theo các đường nối thay vì
+  chấm cả bộ, giữ L hàng tốt nhất (32–128) rồi chấm lại bằng số thực trên card (điểm trả ra giống hệt tìm chính xác,
+  chỉ có thể sót hàng). Cần card NVIDIA. Ở 1 triệu vector: dựng khoảng 3,5 phút, tốn thêm 854 MB bộ nhớ card.
+  - Đồ thị được **ghi xuống đĩa** (`graph.bin` trong thư mục bộ, 130 MB ở 1 triệu vector): mở lại máy chủ là nạp lại,
+    không phải dựng (mở thêm khoảng 4–6 giây thay vì dựng 3,5 phút). Khi nạp, máy đối chiếu từng hàng trong đồ thị với dữ
+    liệu hiện có; tệp hỏng hoặc dữ liệu đã bị xếp lại thì bỏ tệp và ghi lý do ở `info()["recovery"]["graph"]`. Không
+    ghi được tệp (đĩa đầy...) thì đồ thị vẫn dùng được, `saved` là `false` và `save_error` nói vì sao. Sao lưu
+    (`backup`) không kèm đồ thị: khôi phục xong phải dựng lại.
+  - Câu có bộ lọc, chương trình điểm, `group_by`, `diversity`, k > 128 hoặc bộ có ttl **tự đi đường chính xác**.
+  - Hàng ghi sau khi dựng được chấm thêm trực tiếp (tối đa 4.096 hàng); nhiều hơn, hoặc sau khi dọn / gom cụm, đồ thị
+    bị bỏ và mọi câu quay về chính xác cho tới khi dựng lại. Xem `info()["graph"]`.
 
 ```python
 c.cluster("kb")                                  # một lần, quyền admin
 c.search("kb", q, k=10, probe=16)
 c.search("kb", q, k=10, coarse=500)
+c.build_graph("kb")                              # một lần, quyền admin; bộ lớn thì tăng timeout của Client
+c.search("kb", q, k=10, graph=64)
 ```
+
+Số đo (1 triệu vector 768 chiều thật, RTX 4070, qua HTTP, người hỏi ở 8 tiến trình riêng, `bench_graph.py`, số thô
+`results_graph_net.json`; độ đúng = tỉ lệ trùng top 10 với đáp án số thực, 512 câu):
+
+| | chính xác | graph=32 | graph=64 | graph=128 |
+|---|---|---|---|---|
+| Độ đúng | 0,999 | 0,929 | 0,972 | 0,990 |
+| Độ trễ giữa, một người (ms) | 3,9 | 1,3 | 1,9 | 3,2 |
+| Câu/giây, 1 người | 227 | 692 | 501 | 289 |
+| 8 người | 908 | 1.938 | 1.774 | 1.242 |
+| 16 người | 1.583 | 2.156 | 2.394 | 2.307 |
+| 32 người | 2.150 | 2.360 | 2.079 | 2.636 |
+
+Lợi rõ khi ít người hỏi (nhanh 1,3–3 lần). Ở 32 người gần như ngang chính xác: lúc đó phần Python/HTTP trên máy chủ mới
+là chỗ nghẽn, không phải card; chênh lệch giữa các cột ở mức này nằm trong nhiễu. Bản đầu chấm lại ứng viên trên CPU
+dưới khoá chung nên **chậm hơn chính xác** ở 16–32 người (graph=64 ở 32 người 1.052 câu/giây); chuyển chấm lại lên card
+thì hết.
 
 ## 3a. Lọc theo nhãn, chương trình điểm chạy trên card, hết hạn (15/12/2026)
 
@@ -242,8 +274,8 @@ hẳn. Lượt có chương trình điểm vẫn đi đường cũ (cần điể
   khoá chung của Python. Bộ đã có dữ liệu thì không bị (ghi 1000 hàng 0,03 giây), nghỉ 1 ms giữa hai câu cũng hết.
   Chưa đo qua cổng mạng.
 - Không chia dữ liệu ra nhiều máy, không tự chuyển sang máy dự phòng khi máy chính hỏng.
-- Mặc định tìm bằng cách quét mọi hàng (không có chỉ mục kiểu đồ thị HNSW): thời gian tăng theo số hàng. Dữ liệu rất
-  lớn thì dùng `probe` / `coarse` ở mục 3 và chấp nhận kết quả gần đúng.
+- Mặc định tìm bằng cách quét mọi hàng: thời gian tăng theo số hàng. Dữ liệu rất lớn thì dùng `graph` / `probe` /
+  `coarse` ở mục 3 và chấp nhận kết quả gần đúng. Chỉ mục đồ thị phải dựng tay, chỉ phục vụ câu không lọc.
 
 ## 6. Kiểm thử
 
@@ -644,6 +676,35 @@ lô trước vào chỉ mục. 600.000 × 768, lô 20.000, 3 vòng xen kẽ, tru
 Trần chỉ ~14% vì phần lớn thời gian là ghi SQLite; kiểu chạy sau còn làm mất "ghi xong tìm thấy ngay". Muốn nạp nhanh hơn
 nhiều thì phải giảm chính phần ghi dữ liệu. Chạy lại: `python -X utf8 lanes.py` trong `H:/SynVec-work/prof`.
 
+**Vector của lô lớn chỉ ghi một lần (áp dụng 17/12/2026).** Trước đây mỗi vector nằm hai chỗ: trong SQLite và trong tệp của
+chỉ mục. Nay lô từ 512 hàng và từ 1 MiB ghi vector vào tệp nối đuôi `vectors_<G>.bin` cạnh `data.db`; SQLite chỉ giữ vị
+trí (số nguyên `G << 44 | byte`). Đo mã thật so với mã ngay trước đó, 768 chiều, trung vị 3 lượt xen kẽ:
+
+| Mỗi lô | Trước (hàng/giây) | Nay (hàng/giây) | Kho bền (`data.db` + `vectors_*.bin`) |
+|---|---|---|---|
+| 20.000 hàng (620k hàng) | 36.300 | **65.000** (1,8 lần) | 2,55 → 1,93 GB (−25%) |
+| 100 hàng (60k hàng) | 26.800 | 24.200 (trong nhiễu, cùng đường ghi cũ) | không đổi |
+| 1 hàng (2k hàng) | 1.160 | 1.130 (như cũ) | không đổi |
+
+Chạy lại: `python -X utf8 once_real.py` trong `H:/SynVec-work/prof` (bản thử trước khi làm: `once.py`).
+
+Những điều phải giữ khi sửa phần này:
+
+- Tệp được fsync xong **trước** COMMIT. Bị ngắt trước COMMIT chỉ để lại byte thừa không ai trỏ tới, nên không cần cắt đuôi.
+- Lô nhỏ để nguyên trong SQLite: áp dụng cho mọi lô làm ghi 1 hàng chậm gấp đôi (1.150 → 540, thêm một fsync).
+- Byte thừa (lô hỏng, hàng ghi đè hay xoá) được việc nền gom lại khi tệp vượt 1,5 lần dữ liệu sống + 64 MB
+  (`Store.reclaim`): chép sang tệp số mới theo từng khúc, xong mới xoá tệp cũ.
+- Sao lưu chép cả các tệp vector, tới đúng độ dài lúc chụp SQLite; `data.db` được đặt tên sau cùng.
+- Chép sang máy khác không đổi giao thức: `changes()` đọc vector ra rồi mới gửi.
+- **Bản SynVec cũ không dùng được kho đã có vector nằm ngoài.** Nếu để nó mở, nó sẽ sao lưu thiếu hết vector mà không báo,
+  nên từ lần đầu ghi ra tệp, `meta.dim` mang thêm lời nhắn làm bản cũ từ chối mở. Kho cũ mở bằng bản mới bình thường.
+
+Đã kiểm: `tests/test_vector_files.py` (giết ở từng điểm ghi và điểm gom, sao lưu, bản sao, thiếu tệp, hết đĩa); toàn bộ
+bộ kiểm thử chạy lại với mọi lần ghi bị ép qua đường này; `H:/SynVec-work/prof/killvec.py` giết tiến trình 100 lần ở lúc ngẫu
+nhiên (5 triệu hàng, 1.163 lần gom), không mất hay sai byte nào. Đây là giết tiến trình; chưa thử rút điện máy thật.
+
+Đã thử mà không lấy: đổi trang SQLite sang 16 KB (không nhanh hơn; kèm tệp nối đuôi thì chậm hơn trang 4 KB).
+
 ## 8. So với Milvus, Qdrant, Redis, MongoDB
 
 **Chỉ Redis được đo đối đầu** (`SO_VOI_REDIS.md`). Ba hệ còn lại dưới đây là so tính năng theo tài liệu của họ,
@@ -652,7 +713,7 @@ chưa đo tốc độ.
 | | SynVec | Milvus | Qdrant | Redis | MongoDB |
 |---|---|---|---|---|---|
 | Tìm trên card | Có (quét toàn bộ) | Có (đồ thị và quét) | Không, chỉ dựng chỉ mục | chưa tìm hiểu | chưa tìm hiểu |
-| Chỉ mục đồ thị cho dữ liệu rất lớn | **Không** | Có | Có | Có (đã đo HNSW) | Có |
+| Chỉ mục đồ thị cho dữ liệu rất lớn | Có, trên card (gần đúng, chỉ câu không lọc) | Có | Có | Có (đã đo HNSW) | Có |
 | Tìm kèm từ khoá | Có (BM25 + trộn hạng, mục 9a) | Có | Có | Có | Có |
 | Chia nhiều máy, tự chuyển máy | Không (ngoài phạm vi: SynVec nhắm một máy chủ tại biên) | Có | Có | Có (Redis Cluster) | Có (sharding, replica set) |
 | Kiểu dữ liệu kèm theo | **Chỉ cột số nguyên** | Phong phú | Phong phú | Phong phú | Tài liệu đầy đủ |
@@ -857,3 +918,20 @@ Chạy lại (cần thêm `pip install pyarrow`; tải hai bộ dữ liệu về
 Trên Windows, bộ nhớ của tiến trình tính cả phần giữ trên card: hai mô hình float32 đã hơn 6 GB, lô 32 đẩy quá
 12 GB; lô 8 giữ đỉnh khoảng 9 GB.
 
+
+## 8. Nút thắt của một lượt tìm trên card (đo 17/12/2026)
+
+Máy RTX 4070, 1 triệu × 768, seed cố định; công cụ `H:/SynVec-work/prof/phase.py`, `split.py`, `hostprof.py`.
+
+| Lượt | Cả lượt trong khoá card | Riêng chấm điểm | Cả đường `search`/`search_many`, không cache |
+|---|---|---|---|
+| 1 câu | 2,5 ms | 1,8 | 4,1–4,4 |
+| 8 câu | 3,1 | 2,1 | 6,2–6,6 |
+| 16 câu | 3,3–3,4 | 2,0 | 8,0–8,8 |
+
+- Chi phí cố định của begin+finish rỗng chỉ 0,045 ms: card chỉ chờ một lần cho cả lượt, nên **gộp nhân/đồ thị lệnh chỉ tiết kiệm tối đa khoảng 1 ms** trong ~3,3 ms phần card (gmax 0,1–0,5 ms, select 0,6, chấm lại 0,15–0,43 ms, đo riêng có kèm đồng bộ).
+- Quét 768 MB trong ~1,7 ms ≈ 450 GB/s, sát trần băng thông của 4070: muốn quét nhanh hơn phải đọc ít byte hơn, không phải xếp lệnh khéo hơn.
+- ~60% thời gian của lượt 16 câu (~5 ms) là xử lý Python trên máy (`_finish`, `_merge`, `_settle`, `fetch`, lượng tử hoá), và khoá card bận ~92% khi 32 luồng. Đã làm: `cache.py` thay `copy.deepcopy` bằng `_clone` (~3 lần nhanh hơn), `_merge` bỏ nối mảng khi chỉ một đoạn; mỗi thay đổi chỉ cho 0–5% cả đường (trong nhiễu), 294 bài kiểm qua.
+- Đính chính: nhận định ban đầu "nhiều lần chờ card / nhiều nhân" là sai theo số đo trên.
+
+**Giảm xử lý trên máy (17/12/2026, kết quả giữ nguyên).** `_merge` chỉ xếp 2c hàng đầu (argpartition trên một khoá int64 `~điểm, id`), không xếp cả ~800 ứng viên; cần nới quá thì gộp lại: 93 → 28 µs mỗi lần gộp. Kèm `_clone` thay `deepcopy` trong đệm. Đo A/B xen kẽ 5 cặp, mỗi lượt một tiến trình mới (`H:/SynVec-work/prof/ab.py`, 1M×768, không trúng đệm), trung vị: lượt 16 câu 8,87 → 7,76 ms (−12%), 32 luồng gọi lẻ 1.556 → 1.751–1.807 câu/s (trung vị 1.768, +13%), lượt 1 câu không đổi (3,87 → 3,81). Bẫy: khi có chương trình điểm, cột "điểm" là float đổi bit thành int32 trải hết miền, nên khoá phải dùng `~điểm` (không phải `max − điểm`, sẽ tràn); đã so ngẫu nhiên 20.000 ca với lexsort, 294 bài kiểm qua.

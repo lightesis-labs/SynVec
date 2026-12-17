@@ -95,6 +95,38 @@ cố định trong truy vấn (chưa đối chiếu kỹ giới hạn của chú
 Cùng máy, 1 triệu vector 768 chiều, mỗi người hỏi một kết nối giữ nguyên, người hỏi ở 8 tiến trình riêng (`bench_redis_net.py` cho Redis, `bench_http.py` cho SynVec; số thô `results_redis_net.json`, `results_http.json`). Redis HNSW (M=16, ef 50/100) nhanh hơn SynVec chính xác khoảng 3–6 lần: ở 8 người 3.300–4.400 câu/giây so với 691; ở 32 người 3.700–6.000 so với 1.314; độ trễ một người 0,85–1,2 ms so với 5,3 ms. Đổi lại độ đúng Redis 0,94–0,98 (có câu chỉ đúng 4–7 trên 10), SynVec luôn 1,0. Số Redis cũ (~2.000) thấp hơn vì tiến trình người hỏi Python bị chặn, không phải Redis. Chi tiết và các thử nghiệm đi kèm ở `CSDL.md` mục 7 (cuối).
 Kết luận: về thông lượng thuần, SynVec **chưa** cạnh tranh được Redis HNSW ở 1 triệu vector; lợi thế còn lại là đáp án chính xác, lọc đúng, ghi xong thấy ngay, chương trình điểm chạy trên card.
 
+## 10. Cập nhật tốc độ nạp (17/12/2026)
+
+Từ 17/12, lô nạp lớn (≥512 hàng và ≥1 MiB) chỉ ghi vector một lần (tệp `vectors_<G>.bin` cạnh `data.db`): nạp lô lớn 36.000 → ~65.000 hàng/giây (nhanh 1,8 lần), đĩa nhỏ hơn 25%, lô nhỏ không đổi; có sao lưu, chép sang máy khác, thử tắt ngang 100 lần không mất/sai dữ liệu (chi tiết `CSDL.md` mục 7). Khoảng cách tốc độ **ghi** với Redis (33 nghìn hàng/giây khi tắt lưu đĩa) vì vậy đã khép: SynVec nạp lô lớn có lưu bền nhanh hơn con số Redis tắt đĩa ở phép đo cũ (hai phép đo khác lô và khác ngày, chưa đo cạnh nhau cùng điều kiện). Số về thông lượng truy vấn ở mục 9 không đổi. Qdrant đã đo ở mục 11; Milvus chưa đo.
+
 ## 6. Bài học đo đạc
 
 Số đo SynVec ban đầu nhiễu ~30 ms vì trong lúc đo, CPU tính đáp án chuẩn xen giữa các câu làm thẻ hạ xung nhịp. Phải tính đáp án chuẩn trước vòng đo. Đây cũng là nguồn gốc phát hiện mục 4.3.
+
+## 11. Đo Qdrant cạnh nhau (17/12/2026)
+
+Cùng máy, cùng 1 triệu vector 768 chiều, cùng 32 câu hỏi, cùng cách đo như mục 9 (`bench_qdrant_net.py`; số thô `results_qdrant_net.json`, `results_qdrant_load.json`). Qdrant 1.20.3 chạy trong Docker Desktop, gRPC, HNSW m=16, ef_construct=200 (như Redis), cấu hình mặc định, không tinh chỉnh, 8 đoạn dữ liệu (segment) do nạp để lại.
+
+| | Qdrant ef=50 | Qdrant ef=100 | Redis HNSW ef=50 | SynVec chính xác |
+|---|---|---|---|---|
+| Độ đúng | 0,959 | 0,984 | 0,941 | 1,0 |
+| 1 người: câu/giây (độ trễ giữa) | 259 (3,6 ms) | 134 (6,6 ms) | 1.055 (0,85 ms) | ~190 (5,3 ms) |
+| 8 người | 422 | 247 | 4.386 | 691 |
+| 32 người | 451 | 485 | 5.992 | 1.314 |
+
+Nạp 1 triệu điểm: Qdrant 85 giây (~11.800 hàng/giây) rồi dựng HNSW 549 giây (Redis 482 giây; SynVec không cần dựng, nạp lô lớn ~65.000 hàng/giây có lưu bền). Qdrant tìm chính xác (exact=true): 147 ms/câu, SynVec 2,6 ms.
+
+Kết luận: trong cấu hình mặc định này Qdrant **chậm hơn cả SynVec chính xác** về thông lượng (2–3 lần ở 8–32 người) và thua Redis xa. Hạn chế công bằng: Qdrant chạy qua Docker Desktop trên Windows (đĩa/mạng ảo), khách hàng là Python gRPC, chưa gộp đoạn dữ liệu, chưa thử lượng tử hoá (quantization) hay tăng thread; máy chủ Linux gốc có thể cho số tốt hơn nhiều. Đây là phép đo "như người dùng cài mặc định", không phải giới hạn của Qdrant.
+
+## 12. Chỉ mục đồ thị trên card (17/12/2026)
+
+SynVec nay có `graph=L` (gần đúng, mặc định tắt; cách dùng và giới hạn ở `CSDL.md` mục 3). Cùng cách đo qua cổng mạng như mục 9 và 11 (`bench_graph.py`, số thô `results_graph_net.json`):
+
+| | SynVec graph=64 | SynVec graph=128 | Redis HNSW ef=100 (15/12) | Qdrant ef=100 |
+|---|---|---|---|---|
+| Độ đúng | 0,972 | 0,990 | 0,98 | 0,984 |
+| Một người, độ trễ giữa | 1,9 ms | 3,2 ms | 0,85–1,2 ms | 6,6 ms |
+| 8 người (câu/giây) | 1.774 | 1.242 | 3.300–4.400 | 247 |
+| 32 người (câu/giây) | 2.079 | 2.636 | 3.700–6.000 | 485 |
+
+Kết luận thẳng: hơn Qdrant cài mặc định, **vẫn thua Redis HNSW khoảng 1,5–3,5 lần**. Ở nhiều người hỏi, chỗ nghẽn là phần Python/HTTP của máy chủ. Phải dựng đồ thị ~3,5 phút (Redis 482 giây, Qdrant 549 giây) một lần; đồ thị được ghi xuống đĩa nên mở lại không phải dựng (nạp thêm khoảng 4–6 giây). Số Redis và Qdrant đo ở phiên khác, không chạy xen kẽ với lần đo này.

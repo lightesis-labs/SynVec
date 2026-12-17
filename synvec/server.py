@@ -35,7 +35,9 @@ Chương trình điểm: GET .../programs; POST .../set_program {"name", "source
 keep_warm_ms (mặc định 5, 0 = tắt), keep_warm_idle_s (mặc định 10): giữ card không hạ xung nhịp sau mỗi câu hỏi.
 result_cache (mặc định 4096, 0 = tắt): số kết quả tìm được mỗi bộ sưu tập nhớ lại cho câu hỏi y hệt khi dữ liệu chưa đổi.
 Tìm gần đúng (mặc định tắt), gửi trong thân search/keywords: "coarse": N (xếp sơ bộ bằng chỉ mục 1 bit, chấm lại N
-  hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn).
+  hàng), "probe": P (chỉ quét P cụm; trước đó quản trị gọi POST .../cluster {"clusters": n}, bỏ trống thì tự chọn),
+  "graph": L (đi đồ thị trên card với danh sách L hàng, 32..128; trước đó quản trị gọi POST .../graph {}, gỡ bằng
+  {"drop": true}; đồ thị không lưu đĩa, mở lại máy chủ thì dựng lại, chưa dựng thì tự tìm chính xác).
 full_speed (mặc định true): trên Windows, xin không bị bóp tốc độ khi chạy nền (bị bóp thì chậm hơn khoảng một nửa);
   đặt false nếu muốn tiết kiệm điện. Hệ khác không ảnh hưởng.
 socket_timeout_s: kết nối im lặng quá số giây này bị đóng (đang gửi dở thân thì trả 408).
@@ -78,12 +80,12 @@ VERSION = "1"
 OPERATOR = (None, "metrics")            # khoá trong metrics_keys: không thuộc dự án nào, chỉ đọc được /metrics
 # Thao tác POST trên một bộ sưu tập. Thêm đường dẫn mới trong Api.handle thì thêm tên vào đây (nhãn của số đo).
 POST_ACTIONS = ("search", "keywords", "upsert", "add_if_new", "delete", "set_program", "drop_program", "snapshot",
-                "compact", "cluster", "backup")
+                "compact", "cluster", "graph", "backup")
 # Thao tác GET trên một bộ sưu tập (ngoài thông tin chung).
 GET_ACTIONS = ("changes", "programs")
 # Tuỳ chọn của search chuyển thẳng cho bộ sưu tập (nó kiểm giá trị); người hỏi không gửi thì không bật.
 SEARCH_ONLY = ("min_score", "group_by", "diversity", "program", "args")
-SEARCH_OPTIONS = ("coarse", "probe", "exclude_ids", *SEARCH_ONLY)
+SEARCH_OPTIONS = ("coarse", "probe", "graph", "exclude_ids", *SEARCH_ONLY)
 # Khoá cấu hình chuyển thẳng cho Database; không ghi thì theo mặc định của nó.
 DATABASE_OPTIONS = ("max_batch", "keep_warm_ms", "keep_warm_idle_s", "result_cache")
 
@@ -389,6 +391,12 @@ class Api:
         if action == "cluster":
             self.need(role, "admin")
             return 200, col.build_clusters(body.get("clusters"), body.get("groups"))
+        if action == "graph":
+            self.need(role, "admin")
+            if bool_flags(body, drop=False)["drop"]:
+                col.drop_graph()
+                return 200, dict(graph=None)
+            return 200, dict(graph=col.build_graph())
         if action == "backup":
             self.need(role, "admin")
             if self.backup_dir is None:

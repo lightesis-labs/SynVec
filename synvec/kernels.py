@@ -755,6 +755,26 @@ class GpuKernels:
             self.gpu.launch(self.exact, m * CAP,
                             [d_vec, query, res, out, self.status, *map(C.c_uint32, (used, dim, m, CAP))])
 
+    def rerank_rows(self, d_vec, dim, used, rows, q64):
+        """Điểm float64 của các hàng đã chỉ định: rows[j] là vị trí cần chấm cho câu j. Cùng nhân chấm lại của đường
+        chính xác (giống từng bit), bảng hàng do máy lập thay cho nhân chọn. Trả danh sách mảng theo câu."""
+        m, cap = len(rows), max(map(len, rows))
+        if not cap:
+            return [np.empty(0) for _ in rows]
+        table = np.zeros(m + 2 * m * cap, np.int32)      # [số hàng mỗi câu], rồi (vị trí, điểm 8 bit) theo [hàng][câu]
+        for j, pos in enumerate(rows):
+            table[j] = len(pos)
+            table[m + 2 * j:m + 2 * j + 2 * m * len(pos):2 * m] = pos
+        self.begin()
+        res = self._send("list", table)[0]
+        query = self._send("q64", q64, np.float64)[0]
+        out = self._buf("list_out", 8 * m * cap)
+        self.gpu.launch(self.exact, m * cap,
+                        [d_vec, query, res, out, self.status, *map(C.c_uint32, (used, dim, m, cap))])
+        self.finish()
+        scores = out.download(m * cap, np.float64).reshape(cap, m)
+        return [scores[:len(pos), j].copy() for j, pos in enumerate(rows)]
+
     def fetch(self, slot, m, expect, exact):
         """Cho mỗi câu: (vị trí, điểm int8, điểm float64 hoặc None) của lượt đã xếp ở `slot`, chưa xếp thứ tự.
         expect: số hàng thường gặp (chép một lần). Trả None nếu có câu nhiều ứng viên hơn CAP (hoà quá nhiều)."""

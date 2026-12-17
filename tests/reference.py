@@ -9,6 +9,7 @@ Ngữ nghĩa:
     refine=False: không nới, chỉ dùng c đầu.
 """
 import sqlite3
+from pathlib import Path
 
 import numpy as np
 
@@ -40,6 +41,11 @@ class Reference:
         try:
             for rid, vec, cols in con.execute("SELECT id, vec, cols FROM rows WHERE deleted = 0"):
                 c = np.frombuffer(cols, "<i4")
+                if isinstance(vec, int):        # vector nằm ngoài SQLite: số tệp << 44 | vị trí byte
+                    (dim,) = con.execute("SELECT value FROM meta WHERE key = 'dim'").fetchone()
+                    with open(Path(path).parent / f"vectors_{vec >> 44}.bin", "rb") as f:
+                        f.seek(vec & ((1 << 44) - 1))
+                        vec = f.read(4 * int(dim.strip('"').split()[0]))
                 ref.rows[rid] = (np.frombuffer(vec, "<f4").copy(), dict(zip(columns, c.tolist())))
         finally:
             con.close()

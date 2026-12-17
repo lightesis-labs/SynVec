@@ -8,7 +8,7 @@ docker compose logs synvec        # lấy khoá quản trị (chỉ in một l�
 ```
 
 Tìm theo vector có bộ lọc, tìm theo từ khoá (BM25) và tìm lai (trộn hai bảng xếp hạng), không cần mô hình tạo vector. Chia nhóm theo miền (`partition_by`) giúp dữ liệu lớn hơn card vẫn trả lời nhanh khi hỏi có lọc (400 nghìn vector, card nhỏ: 119 → 8,6 ms, kết quả giống hệt).
-Máy không card quét bằng mã máy (`synvec build-native`, kết quả giống hệt). Dữ liệu rất lớn có thêm hai cách tìm gần đúng, mặc định tắt: `coarse` (chỉ mục 1 bit) và `probe` (gom cụm).
+Máy không card quét bằng mã máy (`synvec build-native`, kết quả giống hệt). Dữ liệu rất lớn có thêm ba cách tìm gần đúng, mặc định tắt: `graph` (chỉ mục đồ thị trên card, cần NVIDIA), `coarse` (chỉ mục 1 bit) và `probe` (gom cụm). Ở 1 triệu vector, `graph=64` đúng 97% và một người hỏi chỉ chờ 1,9 ms thay vì 3,9 ms.
 Card NVIDIA, cài không qua Docker, cách dùng, giới hạn: [CSDL.md](CSDL.md).
 
 ## Giấy phép
@@ -180,4 +180,4 @@ số liệu `results_cold_start.json`.
 
 
 ## Đo đối đầu Redis 8
-Trên 1 triệu vector thật: SynVec (2.6 ms, đúng 0.984) nhanh hơn Redis tìm chính xác ~90 lần nhưng chỉ ngang Redis HNSW; Redis HNSW hơn về thông lượng, SynVec hơn về thời gian dựng và lọc luôn đúng. Điểm yếu SynVec: lọc rất hẹp, và thẻ đồ họa chậm ~72 ms sau khi im 0.2 s. Chi tiết: [SO_VOI_REDIS.md](SO_VOI_REDIS.md).
+Trên 1 triệu vector thật: SynVec (2.6 ms, đúng 0.984) nhanh hơn Redis tìm chính xác ~90 lần nhưng chỉ ngang Redis HNSW; Redis HNSW hơn về thông lượng, SynVec hơn về thời gian dựng và lọc luôn đúng. Điểm yếu SynVec: lọc rất hẹp, và thẻ đồ họa chậm ~72 ms sau khi im 0.2 s. Từ 17/12, nạp lô lớn chỉ ghi vector một lần: ~65.000 hàng/giây (trước 36.000), đĩa nhỏ hơn 25%. Qdrant (mặc định, Docker/Windows) đo ngày 17/12: chậm hơn SynVec chính xác 2–3 lần ở 8–32 người; Milvus chưa đo. Chi tiết: [SO_VOI_REDIS.md](SO_VOI_REDIS.md).

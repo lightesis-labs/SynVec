@@ -23,11 +23,12 @@ from pathlib import Path
 
 import numpy as np
 
+from . import graph
 from . import kernels as K
 from . import schema as S
 from .collection import BadRequest, Collection, Unavailable, _fsync, check_scale, is_int, replace_file
 from .lockfile import FolderLock
-from .store import Store
+from .store import Store, vector_files
 
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # tên thiết bị của Windows: không tạo được thư mục/tệp mang các tên này (không phân biệt hoa thường)
@@ -98,7 +99,7 @@ class Database:
     def _start(self, gpu, gpu_budget_bytes, snapshot_every_s, compact_ratio, keep_warm_ms):
         self.compact_ratio = float(compact_ratio)
         self.gpu_lock = threading.Lock()
-        self.gpu = self.kern = None
+        self.gpu = self.kern = self.graph_kern = None
         self.ctx = C.c_void_p()
         self.gpu_used = 0
         self.stage = None                       # (d_codes, d_cols) vùng tạm cho đoạn chép lên theo câu hỏi
@@ -268,7 +269,8 @@ class Database:
             self.broken.pop(key, None)
 
     def backup(self, tenant, name, dest):
-        """Thư mục sao lưu: data.db nhất quán (SQLite online backup). Khôi phục bằng restore()."""
+        """Thư mục sao lưu: data.db nhất quán (SQLite online backup) và các tệp vector nó trỏ tới. data.db được đặt tên
+        sau cùng nên sao lưu bị ngắt giữa chừng không bị nhầm là bản hoàn chỉnh. Khôi phục bằng restore()."""
         col = self.get(tenant, name)
         dest = Path(dest)
         with col.maint:                              # xoá/đóng phải chờ sao lưu xong
@@ -276,8 +278,9 @@ class Database:
             if dest.exists():
                 raise BadRequest(f"đã có bản sao lưu {dest.name}")
             dest.mkdir(parents=True)
-            col.store.backup(dest / "data.db")
-            return dict(path=str(dest), seq=col.store.seq, bytes=(dest / "data.db").stat().st_size)
+            seq, size = col.store.backup(dest / "data.tmp")
+            replace_file(dest / "data.tmp", dest / "data.db")
+            return dict(path=str(dest), seq=seq, bytes=size)
 
     def restore(self, tenant, name, src):
         check_name("dự án", tenant)
@@ -287,8 +290,11 @@ class Database:
             raise BadRequest(f"không thấy {src}")
 
         def build(path):
-            shutil.copyfile(src, path)
+            shutil.copyfile(src, path)                  # data.new có trước: bị giết sau đây thì lần mở sau dọn cả thư mục
             _fsync(path)
+            for _, vectors in vector_files(src.parent):
+                shutil.copyfile(vectors, path.parent / vectors.name)
+                _fsync(path.parent / vectors.name)
             store = Store(path)
             try:
                 meta = store.get_meta()
@@ -728,6 +734,7 @@ class Database:
                     continue
                 try:
                     col.purge_expired()
+                    col.reclaim()
                     slots = sum(s.used for s in col.segments)
                     if slots and col.dead > self.compact_ratio * slots and col.compacting is None:
                         col.compact()
@@ -770,5 +777,57 @@ class Database:
                 if self.stage is not None:
                     for buf in self.stage:
                         buf.free()
+                if self.graph_kern is not None:
+                    self.graph_kern.close()
                 self.kern.close()
         self.folder_lock.close()
+
+    # ---------- chỉ mục đồ thị (gần đúng, xem graph.py) ----------
+    def build_graph(self, built, codes):
+        """Dựng đồ thị `built` từ mã [words, n], giữ nó trên card và trả các cạnh."""
+        return self._put_graph(built, lambda: graph.build(self, self.graph_kern, built, codes))
+
+    def load_graph(self, built, codes, edges):
+        """Đưa đồ thị đã đọc từ đĩa lên card."""
+        self._put_graph(built, lambda: graph.place(self, built, np.ascontiguousarray(codes.T), edges))
+
+    def _put_graph(self, built, make):
+        """Giữ chỗ cho đồ thị (tính vào hạn mức như một đoạn) rồi chạy make; lỗi thì trả chỗ."""
+        from synbit.cuda import CudaError
+        with self.gpu_lock:
+            self._bind()
+            while self.gpu_used + built.nbytes > self.budget and self._drop_vectors():
+                pass
+            if self.gpu_used + built.nbytes > self.budget:
+                raise BadRequest(f"card không đủ chỗ cho đồ thị ({built.nbytes >> 20} MB)")
+            self.gpu_used += built.nbytes
+        try:
+            with self.gpu_lock:
+                self._bind()
+                if self.graph_kern is None:
+                    self.graph_kern = graph.Kernels(self.gpu, self.kern.status)
+            return make()
+        except BaseException as e:
+            self.free_graph(built)
+            if isinstance(e, CudaError):
+                raise BadRequest(f"card không nạp được đồ thị: {e}") from e
+            raise
+
+    def free_graph(self, built):
+        with self.gpu_lock:
+            self._bind()
+            built.free()
+            self.gpu_used -= built.nbytes
+
+    def search_graph(self, built, qcodes, size):
+        with self.gpu_lock:
+            self._bind()
+            return built.search(self.gpu, self.kern, self.graph_kern, qcodes, size)
+
+    def rerank_rows(self, seg, rows, q64):
+        """Chấm lại float64 trên card các hàng rows[j] của đoạn cho câu j; None nếu vector của đoạn không trên card."""
+        with self.gpu_lock:
+            self._bind()
+            if seg.d_vec is None:            # xét trong khoá card: có thể vừa bị bỏ để lấy chỗ
+                return None
+            return self.kern.rerank_rows(seg.d_vec, seg.dim, seg.used, rows, q64)

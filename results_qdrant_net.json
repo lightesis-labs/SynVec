@@ -1,0 +1,98 @@
+{
+ "meta": {
+  "platform": "Windows-11-10.0.26300-SP0",
+  "qdrant": "1.20.3",
+  "rows": 1000000,
+  "dim": 768,
+  "seconds": 5.0,
+  "rounds": 3,
+  "procs": 8
+ },
+ "rows": [
+  {
+   "ef": 50,
+   "clients": 1,
+   "recall_at_10": 0.9594,
+   "recall_min": 0.7,
+   "qps": 258.8,
+   "p50_ms": 3.62,
+   "p99_ms": 8.22,
+   "runs": 3
+  },
+  {
+   "ef": 50,
+   "clients": 8,
+   "recall_at_10": 0.9594,
+   "recall_min": 0.7,
+   "qps": 421.9,
+   "p50_ms": 17.34,
+   "p99_ms": 45.3,
+   "runs": 3
+  },
+  {
+   "ef": 50,
+   "clients": 16,
+   "recall_at_10": 0.9594,
+   "recall_min": 0.7,
+   "qps": 530.8,
+   "p50_ms": 27.97,
+   "p99_ms": 68.54,
+   "runs": 3
+  },
+  {
+   "ef": 50,
+   "clients": 32,
+   "recall_at_10": 0.9594,
+   "recall_min": 0.7,
+   "qps": 450.5,
+   "p50_ms": 64.69,
+   "p99_ms": 178.76,
+   "runs": 3
+  },
+  {
+   "ef": 100,
+   "clients": 1,
+   "recall_at_10": 0.9844,
+   "recall_min": 0.8,
+   "qps": 133.8,
+   "p50_ms": 6.61,
+   "p99_ms": 19.18,
+   "runs": 3
+  },
+  {
+   "ef": 100,
+   "clients": 8,
+   "recall_at_10": 0.9844,
+   "recall_min": 0.8,
+   "qps": 246.7,
+   "p50_ms": 26.4,
+   "p99_ms": 97.81,
+   "runs": 3
+  },
+  {
+   "ef": 100,
+   "clients": 16,
+   "recall_at_10": 0.9844,
+   "recall_min": 0.8,
+   "qps": 415.5,
+   "p50_ms": 36.25,
+   "p99_ms": 87.62,
+   "runs": 3
+  },
+  {
+   "ef": 100,
+   "clients": 32,
+   "recall_at_10": 0.9844,
+   "recall_min": 0.8,
+   "qps": 484.7,
+   "p50_ms": 62.39,
+   "p99_ms": 136.34,
+   "runs": 3
+  }
+ ],
+ "exact_single_client": {
+  "recall_at_10": 1.0,
+  "recall_min": 1.0,
+  "p50_ms": 147.45
+ }
+}
